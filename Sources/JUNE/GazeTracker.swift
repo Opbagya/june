@@ -412,6 +412,15 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         super.init()
     }
 
+    func reloadModel() {
+        queue.async {
+            self.model = GazeModelStore.load()
+            self.fitted = self.model != nil
+            self.smoothed = nil
+            self.recent.removeAll()
+        }
+    }
+
     // MARK: Camera
 
     @discardableResult

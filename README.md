@@ -82,11 +82,12 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 
 ## Calibration
 
-The eye-tracking setup is a full-screen white canvas in three short steps:
+The eye-tracking setup is a full-screen white canvas with **two automatic tests** (no Enter key required):
 
-1. **Center anchor** — face the screen comfortably, look at the center circle, and press **Enter** (or **Space**).
-2. **360° eye-extent ring (10 s)** — keep your head still and trace the outer perimeter ring slowly with only your eyes, touching every edge and corner so JUNE measures your eyes' full physical travel.
-3. **4 edge confirmations** — look at North, East, South, and West (eyes only) and press **Enter** on each.
+1. **Test 1 of 2 — 360° eye-extent ring** — a 1.6 s Center settle followed by a 10-second outer perimeter sweep. Keep your head still and trace the ring with only your eyes so JUNE measures your full physical travel.
+2. **Test 2 of 2 — 9 edge & corner circles** — each circle fills a 1.15 s progress arc automatically while you hold your gaze on it.
+
+Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar).
 
 The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused.
 

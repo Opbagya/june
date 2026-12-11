@@ -161,3 +161,58 @@ final class HUD {
         })
     }
 }
+
+/// Click-through live gaze dot shown on desktop once calibrated.
+final class GazeOverlay {
+    private let panel: NSPanel
+    private let size: CGFloat = 24
+
+    private final class DotView: NSView {
+        override func draw(_ dirtyRect: NSRect) {
+            let pine = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
+            let ring = NSBezierPath(ovalIn: bounds.insetBy(dx: 4, dy: 4))
+            ring.lineWidth = 1.5
+            pine.withAlphaComponent(0.45).setStroke()
+            ring.stroke()
+
+            let dot = NSBezierPath(ovalIn: NSRect(x: bounds.midX - 2.5,
+                                                  y: bounds.midY - 2.5,
+                                                  width: 5, height: 5))
+            pine.withAlphaComponent(0.88).setFill()
+            dot.fill()
+        }
+    }
+
+    init() {
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size),
+                        styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered,
+                        defer: true)
+        panel.level = .screenSaver
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.contentView = DotView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+    }
+
+    func move(to normalized: CGPoint?) {
+        guard let p = normalized,
+              let screen = NSScreen.main ?? NSScreen.screens.first else {
+            hide()
+            return
+        }
+        let frame = screen.frame
+        let x = frame.minX + p.x * frame.width - size / 2
+        let y = frame.maxY - p.y * frame.height - size / 2
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    func hide() {
+        if panel.isVisible { panel.orderOut(nil) }
+    }
+}

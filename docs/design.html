@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.11 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.12 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1389,11 +1389,20 @@
     <li><strong>Eye-only 57-feature vector (<span class="k">schema = 6</span>):</strong> <span class="k">[1, nx, ny, nx², ny², nx·ny, openness, diffX, diffY, left6×4, right6×4]</span>. Zero head pose or face coordinates, so eyes alone drive 100% of screen travel.</li>
     <li><strong>1080p capture &amp; squared-darkness pupil finder:</strong> uses <span class="k">.hd1920x1080</span> when supported (~42×14 px per eye; <span class="k">JUNE_GAZE_PRESET=720</span> or <span class="k">medium</span> to step down), and <span class="k">pupil(in:)</span> squares the darkness weight (<span class="k">cut = 0.28</span>) so eyelashes don't pull the centroid back to center.</li>
   </ul>
+  <h3>15.17 · Zero-Enter automatic two-test calibration &amp; live desktop gaze dot</h3>
+  <p><strong>Cancelled (v0.12):</strong> requiring the user to press <strong>Enter</strong> or <strong>Space</strong> to register Center or the edge circles — users naturally forget or miss text instructions, leaving calibration stuck — and stopping the gaze tracker completely after calibration ended.</p>
+  <p><strong>Now:</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Two clearly bounded automatic tests:</strong> labeled subtly in translucent mono ink (<span class="k">Test 1 of 2</span> and <span class="k">Test 2 of 2</span>) so calibration never feels like 10 separate steps.</li>
+    <li><strong>Test 1 of 2 — Eye Ring:</strong> automatic 1.6 s Center settle followed immediately by the 10-second 360° perimeter ring.</li>
+    <li><strong>Test 2 of 2 — Edge &amp; Corner Circles:</strong> automatic 1.15 s dwell per compass circle (with a clockwise pine progress arc around the circle), covering all 8 perimeter directions + Center without pressing any key.</li>
+    <li><strong>Live desktop gaze dot (<span class="k">GazeOverlay</span>):</strong> when JUNE is running with camera granted and a saved model, <span class="k">Session.gaze</span> stays live and renders a tiny click-through deep-pine gaze indicator across the desktop (toggleable in the menu bar via <em>Show Gaze Dot</em>).</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.11 · 12 Dec 2026<br>
-  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot · v0.6 adopted eye patches · v0.7 fixed Accessibility · v0.8 adopted the matte slate micro-bar HUD and SpeechAnalyzer · v0.9 fixed the double Accessibility popup and gaze jitter · v0.10 tested 10-point compass calibration · <b>v0.11 drops head-pose cheating, adds 360° eye-extent calibration, 1080p, and squared-darkness pupil tracking</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.12 · 12 Dec 2026<br>
+  v0.2–v0.10 covered voice-first control, HUD unslopping, SpeechAnalyzer, and early gaze models · v0.11 added 360° eye-extent calibration and 1080p · <b>v0.12 makes both calibration tests automatic (no Enter required) and runs the live gaze dot on the desktop</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

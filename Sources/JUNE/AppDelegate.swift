@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         session.speech.stop()
+        stopGaze()
         state.stopPolling()
     }
 
@@ -68,11 +69,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.dictating = false
         session.speech.contextualStrings = session.actions.installedNames()
         session.speech.start()
+        startGazeIfReady()
         onboarding?.window?.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
         session.say("JUNE is running \u{2014} try \u{201C}open Safari\u{201D}",
                     style: .success, hold: 3)
         updateStatusItem()
+    }
+
+    private func startGazeIfReady() {
+        guard state.running,
+              state.camera == .granted,
+              GazeModelStore.exists,
+              session.showGazeDot else {
+            stopGaze()
+            return
+        }
+        session.gaze.reloadModel()
+        session.gaze.onGaze = { [weak self] point, found, _ in
+            guard let self, self.state.running, self.session.showGazeDot else { return }
+            let active = found ? point : nil
+            self.session.lastGaze = active
+            self.session.gazeDot.move(to: active)
+        }
+        session.gaze.start()
+    }
+
+    private func stopGaze() {
+        session.gaze.stop()
+        session.gaze.onGaze = nil
+        session.lastGaze = nil
+        session.gazeDot.hide()
     }
 
     // MARK: - Calibration
@@ -86,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        stopGaze()
         onboarding?.window?.orderOut(nil)
         let controller = CalibrationController()
         calibration = controller
@@ -98,17 +126,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.state.calibrationPoints = frames
                 self.state.calibrationError = rms
                 self.calibration = nil
+                self.startGazeIfReady()
                 let percent = Int((rms * 100).rounded())
                 self.session.say("Calibrated \u{00B7} \(percent)% error", style: .success, hold: 2)
                 self.updateStatusItem()
             },
             onCancel: { [weak self] in
                 self?.calibration = nil
+                self?.startGazeIfReady()
                 self?.showSetup()
             },
             onError: { [weak self] message in
                 guard let self else { return }
                 self.calibration = nil
+                self.startGazeIfReady()
                 self.session.say(message, style: .error, hold: 4)
                 self.showSetup()
                 let alert = NSAlert()
@@ -295,6 +326,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dictate.state = session.dictating ? .on : .off
             menu.addItem(dictate)
 
+            if state.camera == .granted && GazeModelStore.exists {
+                let gazeItem = NSMenuItem(title: "Show Gaze Dot",
+                                          action: #selector(toggleGazeDot), keyEquivalent: "g")
+                gazeItem.target = self
+                gazeItem.state = session.showGazeDot ? .on : .off
+                menu.addItem(gazeItem)
+            }
+
             let undo = NSMenuItem(title: "Undo Last Action",
                                   action: #selector(undoLast), keyEquivalent: "z")
             undo.target = self
@@ -354,6 +393,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusItem()
     }
 
+    @objc private func toggleGazeDot() {
+        session.showGazeDot.toggle()
+        if session.showGazeDot {
+            startGazeIfReady()
+        } else {
+            stopGaze()
+        }
+        updateStatusItem()
+    }
+
     @objc private func undoLast() {
         if let message = session.journal.undo() {
             session.say(message, style: .success, hold: 1.6)
@@ -369,6 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quitJUNE() {
         session.speech.stop()
+        stopGaze()
         state.stopPolling()
         NSApp.terminate(nil)
     }

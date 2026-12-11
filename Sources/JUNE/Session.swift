@@ -8,14 +8,18 @@ final class Session {
 
     var listening = true
     var dictating = false
+    var showGazeDot = true
     /// In-memory only. Nothing is ever written to disk.
     var lastHeard = ""
+    var lastGaze: CGPoint?
     var lastAdjust: AdjustTarget = .none
     var startedAt = Date()
 
     let showLatency = ProcessInfo.processInfo.environment["JUNE_LATENCY"] == "1"
 
     let hud = HUD()
+    let gazeDot = GazeOverlay()
+    let gaze = GazeTracker()
     let journal = UndoJournal()
     let speech = SpeechEngine()
     lazy var actions = Actions(session: self)

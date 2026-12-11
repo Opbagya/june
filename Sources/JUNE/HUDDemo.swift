@@ -143,8 +143,9 @@ final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {
         canvas.completedCount = 0
         canvas.guide = pt
         canvas.progress = p
+        canvas.testLabel = "Test 1 of 2"
         canvas.message = "Rotate only your eyes slowly along the outer ring"
-        canvas.submessage = "Keep your head facing the screen \u{00B7} esc to cancel"
+        canvas.submessage = "Keep your head still \u{00B7} esc to cancel"
 
         let gaze = CGPoint(x: pt.x + sin(elapsed * 2.4) * 0.014,
                            y: pt.y + cos(elapsed * 1.9) * 0.012)

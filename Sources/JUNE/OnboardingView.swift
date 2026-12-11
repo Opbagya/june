@@ -163,7 +163,7 @@ struct OnboardingView: View {
                     .foregroundStyle(JColor.ink)
                 Text(state.calibrated
                      ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
-                     : "Center \u{00B7} 360\u{00B0} eye ring \u{00B7} 4 edge checks")
+                     : "Two quick tests \u{00B7} eye ring & edge circles")
                     .font(.system(size: 12))
                     .foregroundStyle(JColor.secondary)
             }
