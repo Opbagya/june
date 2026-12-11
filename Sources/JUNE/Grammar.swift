@@ -26,13 +26,14 @@ enum Intent {
 enum Grammar {
 
     static let verbs: Set<String> = [
-        "open", "launch", "quit", "close", "end", "click", "show", "hide",
+        "open", "launch", "start", "go", "quit", "close", "end", "click", "show", "hide",
         "brighter", "darker", "dim", "louder", "quieter", "softer", "mute", "unmute",
-        "new", "next", "previous", "switch", "type", "dictate", "start",
+        "increase", "raise", "decrease", "lower",
+        "new", "next", "previous", "switch", "type", "dictate",
         "stop", "undo", "lock", "volume", "brightness", "turn", "more", "less"
     ]
 
-    /// Lower-cased, wake-word stripped, punctuation removed.
+    /// Lower-cased, wake-word & polite filler stripped, punctuation removed.
     static func normalize(_ raw: String) -> String {
         var s = raw.lowercased()
         s = s.replacingOccurrences(of: "\u{2019}", with: "'")
@@ -47,8 +48,52 @@ enum Grammar {
         s = s.replacingOccurrences(of: ",", with: " ")
         s = s.replacingOccurrences(of: ".", with: " ")
         while s.contains("  ") { s = s.replacingOccurrences(of: "  ", with: " ") }
-        s = s.replacingOccurrences(of: " please", with: "")
+        s = s.trimmingCharacters(in: .whitespaces)
+
+        // Strip natural conversational lead-ins so "can you open the dustbin"
+        // and "please open Brave Browser" resolve just like "open ...".
+        let leadIns = [
+            "can you ", "could you ", "would you ", "will you ",
+            "please ", "just ", "go ahead and ", "go ahead ",
+            "i want to ", "i would like to ", "i'd like to ",
+            "let's ", "lets ", "help me ", "kindly ", "now "
+        ]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for prefix in leadIns where s.hasPrefix(prefix) {
+                s.removeFirst(prefix.count)
+                s = s.trimmingCharacters(in: .whitespaces)
+                stripped = true
+                break
+            }
+        }
+
+        if !s.hasPrefix("type ") {
+            for suffix in [" please", " for me", " right now"] where s.hasSuffix(suffix) {
+                s.removeLast(suffix.count)
+                s = s.trimmingCharacters(in: .whitespaces)
+            }
+        }
         return s.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func cleanTarget(_ raw: String) -> String {
+        var t = raw.trimmingCharacters(in: .whitespaces)
+        for prefix in ["the ", "a ", "an ", "my "] where t.hasPrefix(prefix) {
+            t.removeFirst(prefix.count)
+            t = t.trimmingCharacters(in: .whitespaces)
+        }
+        t = t.replacingOccurrences(of: " the ", with: " ")
+            .replacingOccurrences(of: " a ", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        if t != "app store" {
+            for suffix in [" application", " app", " folder"] where t.hasSuffix(suffix) && t.count > suffix.count {
+                t.removeLast(suffix.count)
+                t = t.trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return t
     }
 
     static func isVerbFirst(_ normalized: String) -> Bool {
@@ -80,18 +125,22 @@ enum Grammar {
 
         switch first {
         case "open", "launch":
-            var target = rest(1)
+            let rawTarget = rest(1)
             let isTab = s.hasSuffix(" tab") || s.contains("new tab")
-            if isTab && (target.contains("tab") || target.isEmpty) { return .newTab }
-            target = target
-                .replacingOccurrences(of: " the ", with: " ")
-                .replacingOccurrences(of: " a ", with: " ")
-                .trimmingCharacters(in: .whitespaces)
+            if isTab && (rawTarget.contains("tab") || rawTarget.isEmpty) { return .newTab }
+            let target = cleanTarget(rawTarget)
+            if target.isEmpty { return nil }
+            return .openApp(target)
+
+        case "go":
+            let rawTarget = rest(1)
+            let trimmed = rawTarget.hasPrefix("to ") ? String(rawTarget.dropFirst(3)) : rawTarget
+            let target = cleanTarget(trimmed)
             if target.isEmpty { return nil }
             return .openApp(target)
 
         case "quit":
-            let target = rest(1).replacingOccurrences(of: " the ", with: " ")
+            let target = cleanTarget(rest(1))
             guard !target.isEmpty else { return nil }
             return .quitApp(target)
 
@@ -108,30 +157,28 @@ enum Grammar {
                 return .closeTab(tabName(Array(words.dropFirst())))
             }
             if target.hasSuffix("window") { return .closeWindow }
-            if target.hasSuffix("app") || target.hasSuffix("application") {
-                return .closeAppOrTab(target
-                    .replacingOccurrences(of: " app", with: "")
-                    .replacingOccurrences(of: " application", with: ""))
-            }
-            return .closeAppOrTab(target.replacingOccurrences(of: " the ", with: " "))
+            return .closeAppOrTab(cleanTarget(target))
 
         case "click":
             let target = rest(1)
             guard !target.isEmpty else { return nil }
             let openOnly = target.hasSuffix(" menu")
             var name = openOnly ? String(target.dropLast(5)) : target
-            if name.hasPrefix("the ") { name.removeFirst(4) }
-            name = name.trimmingCharacters(in: .whitespaces)
+            name = cleanTarget(name)
             return .clickMenu(name, openOnly: openOnly)
 
         case "show":
             let target = rest(1)
             if target.hasSuffix("menu") {
-                return .clickMenu(String(target.dropLast(4)).trimmingCharacters(in: .whitespaces), openOnly: true)
+                return .clickMenu(cleanTarget(String(target.dropLast(4))), openOnly: true)
             }
+            let cleaned = cleanTarget(target)
+            if !cleaned.isEmpty { return .openApp(cleaned) }
             return nil
 
         case "brightness":
+            if s.contains("up") { return .brightnessBy(0.12) }
+            if s.contains("down") { return .brightnessBy(-0.12) }
             if let n = number(in: s) { return .brightnessTo(Double(n) / 100.0) }
             return nil
 
@@ -151,6 +198,16 @@ enum Grammar {
             if let n = number(in: s) { return .volumeBy(-Double(n) / 100.0) }
             return .volumeBy(-0.10)
 
+        case "increase", "raise":
+            if s.contains("bright") { return .brightnessBy(0.12) }
+            if s.contains("vol") || s.contains("sound") || s.contains("audio") { return .volumeBy(0.10) }
+            return nil
+
+        case "decrease", "lower":
+            if s.contains("bright") { return .brightnessBy(-0.12) }
+            if s.contains("vol") || s.contains("sound") || s.contains("audio") { return .volumeBy(-0.10) }
+            return nil
+
         case "volume":
             if s.contains("unmute") { return .mute(false) }
             if s.contains("mute") { return .mute(true) }
@@ -160,6 +217,10 @@ enum Grammar {
             return nil
 
         case "turn":
+            if s.contains("unmute") || s.contains("sound on") { return .mute(false) }
+            if s.contains("mute") || s.contains("sound off") { return .mute(true) }
+            if s.contains("bright") { return .brightnessBy(s.contains("down") ? -0.12 : 0.12) }
+            if s.contains("vol") { return .volumeBy(s.contains("down") ? -0.10 : 0.10) }
             if s.contains("up") { return .adjust(0.10) }
             if s.contains("down") { return .adjust(-0.10) }
             return nil
@@ -182,8 +243,12 @@ enum Grammar {
             return nil
 
         case "switch":
-            if rest(1).contains("previous") || rest(1).contains("back") { return .switchTab(false) }
-            if rest(1).contains("tab") { return .switchTab(true) }
+            let r = rest(1)
+            if r.contains("previous") || r.contains("back") { return .switchTab(false) }
+            if r.contains("tab") { return .switchTab(true) }
+            let trimmed = r.hasPrefix("to ") ? String(r.dropFirst(3)) : r
+            let target = cleanTarget(trimmed)
+            if !target.isEmpty { return .openApp(target) }
             return nil
 
         case "dictate":
@@ -199,6 +264,8 @@ enum Grammar {
             let r = rest(1)
             if r.contains("dictat") || r.contains("typing") || r == "type" { return .dictate(true) }
             if r.contains("listen") { return .dictate(false) }
+            let target = cleanTarget(r)
+            if !target.isEmpty { return .openApp(target) }
             return nil
 
         case "stop":

@@ -1,35 +1,48 @@
 import AppKit
 
-/// The only thing JUNE ever draws: one small pill near the top of the screen.
-/// Click-through, non-activating, never takes focus.
+/// Settled, low-contrast matte slate micro-bar sitting cleanly above tabs.
+/// Click-through, non-activating, adapts over dark apps, light apps, and busy
+/// wallpapers without neon borders or heavy chrome.
 final class HUD {
     enum Style {
         case info, success, warn, error, listening
 
-        var accent: NSColor {
+        var dot: NSColor {
             switch self {
-            case .info:      return NSColor(calibratedRed: 0.35, green: 0.82, blue: 1.00, alpha: 1)
-            case .success:   return NSColor(calibratedRed: 0.35, green: 0.90, blue: 0.62, alpha: 1)
-            case .warn:      return NSColor(calibratedRed: 1.00, green: 0.78, blue: 0.35, alpha: 1)
-            case .error:     return NSColor(calibratedRed: 1.00, green: 0.44, blue: 0.50, alpha: 1)
-            case .listening: return NSColor(calibratedWhite: 0.78, alpha: 1)
+            case .info:      return NSColor(calibratedRed: 0.50, green: 0.68, blue: 0.78, alpha: 1)
+            case .success:   return NSColor(calibratedRed: 0.36, green: 0.65, blue: 0.54, alpha: 1)
+            case .warn:      return NSColor(calibratedRed: 0.82, green: 0.65, blue: 0.36, alpha: 1)
+            case .error:     return NSColor(calibratedRed: 0.80, green: 0.44, blue: 0.44, alpha: 1)
+            case .listening: return NSColor(calibratedWhite: 0.64, alpha: 1)
             }
         }
     }
 
     private let panel: NSPanel
-    private let pill: NSView
-    private let title = NSTextField(labelWithString: "")
-    private let meta = NSTextField(labelWithString: "")
+    private let glass: NSVisualEffectView
+    private let dotView = NSView(frame: .zero)
+    private let label = NSTextField(labelWithString: "")
     private var hideWork: DispatchWorkItem?
     private var generation = 0
 
-    private let padH: CGFloat = 15
-    private let padV: CGFloat = 8
-    private let gap: CGFloat = 5
+    private let padH: CGFloat = 12
+    private let padV: CGFloat = 6
+    private let dotSize: CGFloat = 6
+    private let dotGap: CGFloat = 8
 
     init() {
-        pill = NSView(frame: .zero)
+        glass = NSVisualEffectView(frame: .zero)
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.appearance = NSAppearance(named: .darkAqua)
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 7
+        glass.layer?.borderWidth = 1
+        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+        glass.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 0.74).cgColor
+        glass.layer?.masksToBounds = true
+
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered,
@@ -37,30 +50,24 @@ final class HUD {
         panel.level = .statusBar
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false
+        panel.hasShadow = true
         panel.ignoresMouseEvents = true
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        panel.contentView = pill
+        panel.contentView = glass
 
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = 15
-        pill.layer?.borderWidth = 1
-        pill.layer?.masksToBounds = true
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = dotSize / 2
 
-        title.font = .systemFont(ofSize: 13, weight: .medium)
-        title.textColor = .white
-        title.lineBreakMode = .byTruncatingTail
-        title.maximumNumberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        label.cell?.wraps = false
+        label.cell?.usesSingleLineMode = true
 
-        meta.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
-        meta.textColor = NSColor(calibratedWhite: 0.65, alpha: 1)
-        meta.lineBreakMode = .byTruncatingTail
-
-        pill.addSubview(title)
-        pill.addSubview(meta)
+        glass.addSubview(dotView)
+        glass.addSubview(label)
     }
 
     // MARK: - Public
@@ -70,26 +77,27 @@ final class HUD {
         hideWork?.cancel()
         hideWork = nil
 
-        let accent = style.accent
-        title.attributedStringValue = NSAttributedString(
+        dotView.layer?.backgroundColor = style.dot.cgColor
+
+        let attributed = NSMutableAttributedString(
             string: text,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-                .foregroundColor: NSColor.white
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
+                .foregroundColor: NSColor(calibratedRed: 0.95, green: 0.94, blue: 0.92, alpha: 1)
             ]
         )
-        meta.attributedStringValue = NSAttributedString(
-            string: detail ?? "",
-            attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),
-                .foregroundColor: NSColor(calibratedWhite: 0.66, alpha: 1)
-            ]
-        )
+        if let detail, !detail.isEmpty {
+            attributed.append(NSAttributedString(
+                string: "  \u{00B7}  \(detail)",
+                attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                    .foregroundColor: NSColor(calibratedRed: 0.60, green: 0.59, blue: 0.56, alpha: 1)
+                ]
+            ))
+        }
+        label.attributedStringValue = attributed
 
         layout()
-
-        pill.layer?.backgroundColor = NSColor(calibratedWhite: 0.07, alpha: 0.95).cgColor
-        pill.layer?.borderColor = accent.withAlphaComponent(0.45).cgColor
 
         if panel.alphaValue < 1 { panel.alphaValue = 1 }
         panel.orderFrontRegardless()
@@ -106,7 +114,7 @@ final class HUD {
 
     /// Live partial transcript. Stays up while speech keeps changing.
     func live(_ text: String, detail: String? = nil) {
-        show(text, style: .listening, duration: 1.0, detail: detail)
+        show(text, style: .listening, duration: 0.9, detail: detail)
     }
 
     func hide() {
@@ -119,34 +127,24 @@ final class HUD {
     // MARK: - Layout
 
     private func layout() {
-        let titleSize = title.attributedStringValue.size()
-        let metaText = meta.attributedStringValue.string
-        let metaSize = metaText.isEmpty ? .zero : meta.attributedStringValue.size()
-
-        let contentW = max(titleSize.width, metaSize.width)
-        let contentH = ceil(titleSize.height) + (metaText.isEmpty ? 0 : gap + ceil(metaSize.height))
-
-        var width = ceil(contentW) + padH * 2
-        let height = contentH + padV * 2
-        width = min(width, 760)
+        let textSize = label.attributedStringValue.size()
+        let textW = ceil(textSize.width) + 6
+        let textH = ceil(textSize.height)
+        let height = max(28, textH + padV * 2)
+        let rawWidth = padH + dotSize + dotGap + textW + padH
+        let width = min(rawWidth, 580)
 
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let vf = screen.visibleFrame
         let x = min(max(vf.minX + 8, vf.midX - width / 2), vf.maxX - width - 8)
-        let y = vf.maxY - height - 6
+        let y = vf.maxY - height - 4
 
-        pill.frame = NSRect(x: 0, y: 0, width: width, height: height)
-        pill.layer?.cornerRadius = height / 2
-
-        let innerX = padH
-        let innerW = width - padH * 2
-        if metaText.isEmpty {
-            title.frame = NSRect(x: innerX, y: padV, width: innerW, height: ceil(titleSize.height))
-        } else {
-            title.frame = NSRect(x: innerX, y: padV + ceil(metaSize.height) + gap,
-                                 width: innerW, height: ceil(titleSize.height))
-            meta.frame = NSRect(x: innerX, y: padV, width: innerW, height: ceil(metaSize.height))
-        }
+        glass.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        dotView.frame = NSRect(x: padH, y: round((height - dotSize) / 2),
+                               width: dotSize, height: dotSize)
+        let textX = padH + dotSize + dotGap
+        label.frame = NSRect(x: textX, y: round((height - textH) / 2),
+                             width: width - textX - padH, height: textH)
 
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
     }
@@ -154,7 +152,7 @@ final class HUD {
     private func fadeOut() {
         let g = generation
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.22
+            context.duration = 0.18
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             guard let self, self.generation == g else { return }

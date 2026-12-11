@@ -105,6 +105,31 @@ enum SelfTest {
         check("normalize strips wake word", Grammar.normalize("Hey June, open Safari.") == "open safari")
         check("number words", Grammar.parse("volume fifty") != nil)
         check("punctuation is tolerated", Grammar.parse("Close the LinkedIn tab!") != nil)
+
+        expectIntent("open the dustbin") {
+            if case .openApp("dustbin") = $0 { return true }
+            return false
+        }
+        expectIntent("can you please open the Brave Browser?") {
+            if case .openApp("brave browser") = $0 { return true }
+            return false
+        }
+        expectIntent("could you go to downloads") {
+            if case .openApp("downloads") = $0 { return true }
+            return false
+        }
+        expectIntent("increase the volume") {
+            if case .volumeBy(let d) = $0 { return d > 0 }
+            return false
+        }
+        expectIntent("turn down the brightness") {
+            if case .brightnessBy(let d) = $0 { return d < 0 }
+            return false
+        }
+        expectIntent("start Spotify") {
+            if case .openApp("spotify") = $0 { return true }
+            return false
+        }
     }
 
     // MARK: - Dictation

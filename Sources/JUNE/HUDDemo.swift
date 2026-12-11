@@ -6,10 +6,10 @@ final class HUDDemoDelegate: NSObject, NSApplicationDelegate {
     private let hud = HUD()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        hud.show("Closed \u{201C}LinkedIn \u{2014} Feed\u{201D}",
+        hud.show("open the dustbin",
                  style: .success,
                  duration: 20,
-                 detail: "238 ms to act  \u{00B7}  stt 191  \u{00B7}  act 12")
+                 detail: "Opened Trash")
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 21) {
             NSApp.terminate(nil)

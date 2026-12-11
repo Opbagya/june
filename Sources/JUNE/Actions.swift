@@ -28,6 +28,7 @@ final class Actions {
 
         switch intent {
         case .openApp(let name):
+            if let place = openPlace(name) { return place }
             guard let url = findApp(name) else {
                 return Outcome("I can't find an app called \(name)", false)
             }
@@ -139,6 +140,65 @@ final class Actions {
 
     // MARK: - Apps
 
+    func installedNames() -> [String] {
+        var names = loadApps().map { $0.name }
+        names.append(contentsOf: ["Dustbin", "Trash", "Downloads", "Documents", "Desktop", "System Settings"])
+        return names
+    }
+
+    func strongAppMatch(_ query: String) -> Bool {
+        let q = aliasedQuery(query)
+        if specialPlace(q) != nil { return true }
+        guard let best = Fuzzy.best(q, in: loadApps(), key: { $0.name }) else { return false }
+        return best.1 >= 760
+    }
+
+    private func aliasedQuery(_ raw: String) -> String {
+        let q = raw.lowercased().trimmingCharacters(in: .whitespaces)
+        switch q {
+        case "settings", "preferences", "system preferences": return "system settings"
+        case "vs code", "vscode", "code":                      return "visual studio code"
+        case "chrome":                                        return "google chrome"
+        case "brave":                                         return "brave browser"
+        case "files":                                         return "finder"
+        default:                                              return q
+        }
+    }
+
+    private func specialPlace(_ query: String) -> (url: URL, label: String)? {
+        let fm = FileManager.default
+        let q = query.lowercased().trimmingCharacters(in: .whitespaces)
+        switch q {
+        case "dustbin", "trash", "bin", "recycle bin", "garbage", "trash can", "wastebasket":
+            let url = fm.urls(for: .trashDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory() + "/.Trash")
+            return (url, "Trash")
+        case "downloads":
+            if let url = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                return (url, "Downloads")
+            }
+        case "desktop":
+            if let url = fm.urls(for: .desktopDirectory, in: .userDomainMask).first {
+                return (url, "Desktop")
+            }
+        case "documents":
+            if let url = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+                return (url, "Documents")
+            }
+        case "home":
+            return (fm.homeDirectoryForCurrentUser, "Home")
+        default:
+            break
+        }
+        return nil
+    }
+
+    private func openPlace(_ name: String) -> Outcome? {
+        guard let target = specialPlace(name) else { return nil }
+        NSWorkspace.shared.open(target.url)
+        return Outcome("Opened \(target.label)", true)
+    }
+
     private func loadApps() -> [(name: String, url: URL)] {
         if !apps.isEmpty { return apps }
         let fm = FileManager.default
@@ -153,21 +213,30 @@ final class Actions {
 
         for root in roots {
             guard let items = try? fm.contentsOfDirectory(atPath: root) else { continue }
-            for item in items where item.hasSuffix(".app") {
+            for item in items {
                 let url = URL(fileURLWithPath: root).appendingPathComponent(item)
-                let name = item.replacingOccurrences(of: ".app", with: "")
-                apps.append((name, url))
+                if item.hasSuffix(".app") {
+                    let name = item.replacingOccurrences(of: ".app", with: "")
+                    apps.append((name, url))
+                } else if root == "/Applications",
+                          let sub = try? fm.contentsOfDirectory(atPath: url.path) {
+                    for s in sub where s.hasSuffix(".app") {
+                        let subURL = url.appendingPathComponent(s)
+                        apps.append((s.replacingOccurrences(of: ".app", with: ""), subURL))
+                    }
+                }
             }
         }
         return apps
     }
 
     private func findApp(_ query: String) -> URL? {
-        if query.contains("."),
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query) {
+        let q = aliasedQuery(query)
+        if q.contains("."),
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: q) {
             return url
         }
-        guard let best = Fuzzy.best(query, in: loadApps(), key: { $0.name }),
+        guard let best = Fuzzy.best(q, in: loadApps(), key: { $0.name }),
               best.1 >= 300 else { return nil }
         return best.0.url
     }

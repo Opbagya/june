@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.7 <span class="sep">/</span> 11 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.8 <span class="sep">/</span> 11 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1360,11 +1360,20 @@
 
   <h3>15.11 · Live tracker debug overlay (build-time only)</h3>
   <p><strong>Now (temporary while developing):</strong> both calibration and <span class="k">--gaze-demo</span> render a small mirrored camera inset in the bottom-right corner showing the live face box, face contour, nose and nose crest, green eye contours, blue 12×6 patch crop boxes, detected pupil crosshairs, the two enlarged 12×6 greyscale patches, and yaw/pitch/roll degrees. Press <span class="k">P</span> to hide/show it, or set <span class="k">JUNE_NO_PREVIEW=1</span>. This is strictly a build-time diagnostic and must be turned off before user release, consistent with the no-camera-preview rule.</p>
+
+  <h3>15.12 · Caption HUD — matte slate micro-bar instead of the neon cylinder</h3>
+  <p><strong>Cancelled:</strong> the original dark full-radius cylinder pill with bright cyan and mint borders. It broke the no-neon rule, sat heavily over browser tabs, and felt like generic AI chrome.</p>
+  <p><strong>Now:</strong> a slim, low-contrast translucent matte slate micro-bar (<span class="k">NSVisualEffectView</span> <span class="k">.hudWindow</span>, 7 px corners, 1 px quiet white hairline, 6 px muted sage/pine dot, single-line typography) sitting just below the menu bar above tabs. It adapts across dark apps, light apps, and busy wallpapers without glowing.</p>
+
+  <h3>15.13 · Faster, more accurate voice control (SpeechAnalyzer + natural commands)</h3>
+  <p><strong>Cancelled:</strong> forcing legacy <span class="k">SFSpeechRecognizer</span> with hardcoded <span class="k">en-GB</span>, tearing down and restarting a fresh recognition task after every command, waiting 700 ms of silence before acting on anything, and requiring rigid verb-first singular words.</p>
+  <p><strong>Now:</strong> on macOS 26+ JUNE runs Apple's on-device <span class="k">SpeechAnalyzer</span> + <span class="k">SpeechTranscriber</span> (<span class="k">.volatileResults</span>, <span class="k">.fastResults</span>) on a single continuous Neural Engine stream with zero extra app size, defaulting to the system English locale (e.g. <span class="k">en_IN</span>) and seeded with installed app names via <span class="k">AnalysisContext.contextualStrings</span>. The silence endpointer drops from 700 ms to <strong>380 ms</strong>, and unambiguous app/system matches (like <em>open Brave Browser</em> or <em>open the dustbin</em>) fire after <strong>180 ms</strong> of partial stability without waiting for end-of-speech.</p>
+  <p><strong>Also now:</strong> <span class="k">Grammar</span> strips conversational lead-ins (<em>can you</em>, <em>please</em>, <em>could you</em>, <em>just</em>) and leading articles (<em>the</em>, <em>a</em>), and <span class="k">Actions</span> maps natural place words like <em>dustbin</em> / <em>trash</em> / <em>downloads</em> / <em>settings</em> directly to their macOS destinations.</p>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.7 · 11 Dec 2026<br>
-  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · v0.6 adopted eye patches and head pose · <b>v0.7 fixes the Accessibility live probe via Dock and adds a temporary build-time face/eye debug preview</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.8 · 11 Dec 2026<br>
+  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · v0.6 adopted eye patches and head pose · v0.7 fixed Accessibility and added the debug preview · <b>v0.8 adopts the matte slate micro-bar HUD, SpeechAnalyzer continuous STT, and natural commands</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

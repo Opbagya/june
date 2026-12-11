@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var onboarding: OnboardingWindowController?
     private var calibration: CalibrationController?
+    private var earlyWork: DispatchWorkItem?
+    private var earlyActed: (normalized: String, at: Date)?
 
     // MARK: - Launch
 
@@ -64,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.running = true
         session.listening = true
         session.dictating = false
+        session.speech.contextualStrings = session.actions.installedNames()
         session.speech.start()
         onboarding?.window?.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
@@ -120,19 +123,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Speech wiring
 
     private func wireSpeech() {
-        session.speech.onPartial = { [weak self] text, _ in
-            guard let self else { return }
+        session.speech.onPartial = { [weak self] text, now in
+            guard let self, self.session.listening else { return }
             self.session.lastHeard = text
             self.session.hud.live(text)
+            self.scheduleEarlyActIfReady(text, at: now)
         }
 
         session.speech.onFinal = { [weak self] text, first, end in
             guard let self else { return }
+            self.earlyWork?.cancel()
+            self.earlyWork = nil
+
+            let normalized = Grammar.normalize(text)
+            if let acted = self.earlyActed,
+               Date().timeIntervalSince(acted.at) < 2.2,
+               acted.normalized == normalized {
+                self.earlyActed = nil
+                return
+            }
+            self.earlyActed = nil
             self.route(text, firstPartial: first, speechEnd: end)
         }
 
         session.speech.onError = { [weak self] message in
             self?.session.say(message, style: .error, hold: 4)
+        }
+    }
+
+    private func scheduleEarlyActIfReady(_ text: String, at partialAt: Date) {
+        earlyWork?.cancel()
+        earlyWork = nil
+        guard !session.dictating, let intent = Grammar.parse(text), canActEarly(intent) else { return }
+
+        let normalized = Grammar.normalize(text)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.session.listening, !self.session.dictating else { return }
+            self.earlyActed = (normalized, Date())
+            self.route(text, firstPartial: partialAt, speechEnd: Date())
+        }
+        earlyWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    private func canActEarly(_ intent: Intent) -> Bool {
+        switch intent {
+        case .openApp(let name): return session.actions.strongAppMatch(name)
+        case .mute, .undo, .newTab, .switchTab: return true
+        default: return false
         }
     }
 

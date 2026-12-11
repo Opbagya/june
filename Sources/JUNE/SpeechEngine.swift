@@ -1,44 +1,72 @@
 import Foundation
 import Speech
 import AVFoundation
+import CoreMedia
 
-/// Streaming, on-device speech with our own endpointer.
+/// Streaming, on-device speech with fast endpointing.
 ///
-/// Audio is appended to the recognition request and forgotten. There is no
-/// file, no encoding, no retained buffer, no cache. The microphone stays open;
-/// each utterance is a fresh recognition task, cut at 700 ms of silence so a
-/// command acts while the next thought is still forming.
+/// On macOS 26+ this uses Apple's Neural Engine `SpeechAnalyzer` +
+/// `SpeechTranscriber` over a single continuous microphone stream (no task
+/// teardown/cold-start gap between commands, zero extra model weight in the
+/// bundle). On macOS 14–15 (or when `JUNE_LEGACY_STT=1`), it falls back to
+/// `SFSpeechRecognizer`.
+///
+/// Audio stays in memory only and is never written to disk or sent off-device.
 final class SpeechEngine {
 
     var onPartial: ((String, Date) -> Void)?
     var onFinal: ((String, Date?, Date) -> Void)?
     var onError: ((String) -> Void)?
 
-    private var recognizer: SFSpeechRecognizer?
+    /// Installed app names + system place words ("Dustbin", "Trash", etc.),
+    /// seeded into the recogniser so proper nouns are not mangled.
+    var contextualStrings: [String] = []
+
     private let audio = AVAudioEngine()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
     private var running = false
     private var tapInstalled = false
-    private var segmentActive = false
-    private var lastPartial = ""
-    private var lastPartialAt = Date()
-    private var firstPartialAt: Date?
     private var ticker: DispatchSourceTimer?
     private var reportedError = false
 
+    // Shared utterance state (main thread)
+    private var lastPartial = ""
+    private var lastPartialAt = Date()
+    private var firstPartialAt: Date?
+
+    // Legacy SFSpeechRecognizer state
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var segmentActive = false
+    private var usingModern = false
+
+    // Modern SpeechAnalyzer state (macOS 26+)
+    private var modernStop: (() -> Void)?
+    private var modernFinalize: (() -> Void)?
+    private var skipFinalUpTo: Double = 0
+    private var lastAudioSeconds: Double = 0
+
     private let endpoint: TimeInterval = {
-        if let raw = ProcessInfo.processInfo.environment["JUNE_ENDPOINT"], let v = Double(raw) { return v }
-        return 0.70
+        if let raw = ProcessInfo.processInfo.environment["JUNE_ENDPOINT"], let v = Double(raw) {
+            return v
+        }
+        return 0.38
+    }()
+
+    private let preferredLocale: Locale = {
+        if let raw = ProcessInfo.processInfo.environment["JUNE_LOCALE"] {
+            return Locale(identifier: raw)
+        }
+        let current = Locale.current
+        if current.language.languageCode?.identifier == "en" {
+            return current
+        }
+        return Locale(identifier: "en-US")
     }()
 
     init() {
-        let wanted = ProcessInfo.processInfo.environment["JUNE_LOCALE"] ?? "en-GB"
-        if let r = SFSpeechRecognizer(locale: Locale(identifier: wanted)) {
-            recognizer = r
-        } else {
-            recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-        }
+        recognizer = SFSpeechRecognizer(locale: preferredLocale)
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     }
 
     // MARK: - Lifecycle
@@ -53,12 +81,19 @@ final class SpeechEngine {
         guard !running else { return }
         running = true
         reportedError = false
-        guard recognizer != nil else {
-            onError?("No speech recogniser for this language")
-            return
+        lastPartial = ""
+        firstPartialAt = nil
+        skipFinalUpTo = 0
+        lastAudioSeconds = 0
+
+        let forceLegacy = ProcessInfo.processInfo.environment["JUNE_LEGACY_STT"] == "1"
+        if #available(macOS 26.0, *), !forceLegacy {
+            usingModern = true
+            startModern()
+        } else {
+            usingModern = false
+            startLegacy()
         }
-        installTapIfNeeded()
-        startTask()
         startTicker()
     }
 
@@ -67,10 +102,16 @@ final class SpeechEngine {
         segmentActive = false
         ticker?.cancel()
         ticker = nil
+
+        modernStop?()
+        modernStop = nil
+        modernFinalize = nil
+
         request?.endAudio()
         task?.cancel()
         task = nil
         request = nil
+
         if audio.isRunning { audio.stop() }
         if tapInstalled {
             audio.inputNode.removeTap(onBus: 0)
@@ -80,9 +121,209 @@ final class SpeechEngine {
         firstPartialAt = nil
     }
 
-    // MARK: - Microphone
+    // MARK: - Modern SpeechAnalyzer (macOS 26+)
 
-    private func installTapIfNeeded() {
+    @available(macOS 26.0, *)
+    private func startModern() {
+        let localeChoice = preferredLocale
+        let hints = contextualStrings
+
+        let runner = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let locale = await SpeechTranscriber.supportedLocale(equivalentTo: localeChoice)
+                    ?? Locale(identifier: "en-US")
+
+                let transcriber = SpeechTranscriber(
+                    locale: locale,
+                    transcriptionOptions: [],
+                    reportingOptions: [.volatileResults, .fastResults],
+                    attributeOptions: []
+                )
+
+                if let install = try? await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    try? await install.downloadAndInstall()
+                }
+
+                guard let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+                    throw NSError(domain: "JUNE.Speech", code: 1, userInfo: [NSLocalizedDescriptionKey: "No compatible audio format"])
+                }
+
+                let context = AnalysisContext()
+                if !hints.isEmpty {
+                    context.contextualStrings[.general] = hints
+                }
+
+                let analyzer = SpeechAnalyzer(
+                    modules: [transcriber],
+                    options: .init(priority: .userInitiated, modelRetention: .whileInUse)
+                )
+                try await analyzer.setContext(context)
+                try await analyzer.prepareToAnalyze(in: targetFormat)
+
+                let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+
+                let resultsTask = Task { [weak self] in
+                    do {
+                        for try await result in transcriber.results {
+                            let text = String(result.text.characters)
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            let endSec = result.range.end.seconds
+                            let isFinal = result.isFinal
+                            await MainActor.run { [weak self] in
+                                self?.handleModern(text: text, isFinal: isFinal, endSeconds: endSec)
+                            }
+                        }
+                    } catch is CancellationError {
+                    } catch {
+                        await MainActor.run { [weak self] in
+                            guard let self, self.running else { return }
+                            if !self.reportedError {
+                                self.reportedError = true
+                                self.onError?("Speech: \(error.localizedDescription)")
+                            }
+                        }
+                    }
+                }
+
+                await MainActor.run {
+                    guard self.running else {
+                        continuation.finish()
+                        resultsTask.cancel()
+                        return
+                    }
+                    self.installModernTap(targetFormat: targetFormat, continuation: continuation)
+                    self.modernFinalize = { [weak self] in
+                        guard let self else { return }
+                        let cut = CMTime(seconds: self.lastAudioSeconds,
+                                         preferredTimescale: Int32(targetFormat.sampleRate))
+                        Task { try? await analyzer.finalize(through: cut) }
+                    }
+                    self.modernStop = {
+                        continuation.finish()
+                        resultsTask.cancel()
+                        Task { await analyzer.cancelAndFinishNow() }
+                    }
+                }
+
+                try await analyzer.start(inputSequence: stream)
+            } catch is CancellationError {
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.running else { return }
+                    // Fall back seamlessly to SFSpeechRecognizer if SpeechAnalyzer fails.
+                    self.usingModern = false
+                    self.modernStop = nil
+                    self.modernFinalize = nil
+                    if self.tapInstalled {
+                        self.audio.inputNode.removeTap(onBus: 0)
+                        self.tapInstalled = false
+                    }
+                    self.startLegacy()
+                }
+            }
+        }
+        modernStop = { runner.cancel() }
+    }
+
+    @available(macOS 26.0, *)
+    private func installModernTap(targetFormat: AVAudioFormat,
+                                  continuation: AsyncStream<AnalyzerInput>.Continuation) {
+        if tapInstalled {
+            audio.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        let input = audio.inputNode
+        let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            onError?("No microphone available")
+            return
+        }
+
+        let converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+        var framesWritten: Int64 = 0
+        let sampleRate = targetFormat.sampleRate
+
+        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+            let outBuffer: AVAudioPCMBuffer
+            if inputFormat == targetFormat {
+                outBuffer = buffer
+            } else if let converter {
+                let ratio = targetFormat.sampleRate / inputFormat.sampleRate
+                let capacity = max(1, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16)
+                guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
+                var consumed = false
+                var err: NSError?
+                converter.convert(to: converted, error: &err) { _, outStatus in
+                    if consumed {
+                        outStatus.pointee = .noDataNow
+                        return nil
+                    }
+                    consumed = true
+                    outStatus.pointee = .haveData
+                    return buffer
+                }
+                guard err == nil, converted.frameLength > 0 else { return }
+                outBuffer = converted
+            } else {
+                return
+            }
+
+            let start = CMTime(value: framesWritten, timescale: Int32(sampleRate))
+            framesWritten += Int64(outBuffer.frameLength)
+            let endSec = Double(framesWritten) / sampleRate
+            DispatchQueue.main.async { [weak self] in
+                self?.lastAudioSeconds = endSec
+            }
+            continuation.yield(AnalyzerInput(buffer: outBuffer, bufferStartTime: start))
+        }
+
+        tapInstalled = true
+        audio.prepare()
+        do {
+            try audio.start()
+        } catch {
+            onError?("Microphone failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleModern(text: String, isFinal: Bool, endSeconds: Double) {
+        guard running else { return }
+        if endSeconds <= skipFinalUpTo + 0.05 { return }
+        let now = Date()
+
+        if isFinal {
+            skipFinalUpTo = max(skipFinalUpTo, endSeconds)
+            let first = firstPartialAt
+            lastPartial = ""
+            firstPartialAt = nil
+            if !text.isEmpty {
+                onFinal?(text, first, now)
+            }
+            return
+        }
+
+        if text.isEmpty { return }
+        if text != lastPartial {
+            lastPartial = text
+            lastPartialAt = now
+            if firstPartialAt == nil { firstPartialAt = now }
+            onPartial?(text, now)
+        }
+    }
+
+    // MARK: - Legacy SFSpeechRecognizer fallback (macOS 14–15)
+
+    private func startLegacy() {
+        guard recognizer != nil else {
+            onError?("No speech recogniser for this language")
+            return
+        }
+        installLegacyTapIfNeeded()
+        startTask()
+    }
+
+    private func installLegacyTapIfNeeded() {
         guard !tapInstalled else {
             if !audio.isRunning { try? audio.start() }
             return
@@ -94,7 +335,6 @@ final class SpeechEngine {
             return
         }
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            // Straight into the recogniser, then gone.
             self?.request?.append(buffer)
         }
         tapInstalled = true
@@ -106,10 +346,8 @@ final class SpeechEngine {
         }
     }
 
-    // MARK: - Recognition task
-
     private func startTask() {
-        guard running, task == nil, let recognizer else { return }
+        guard running, !usingModern, task == nil, let recognizer else { return }
         guard recognizer.isAvailable else {
             scheduleStart(after: 0.5)
             return
@@ -118,6 +356,9 @@ final class SpeechEngine {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         req.taskHint = .dictation
+        if !contextualStrings.isEmpty {
+            req.contextualStrings = contextualStrings
+        }
         if #available(macOS 13.0, *) { req.addsPunctuation = true }
         if recognizer.supportsOnDeviceRecognition {
             req.requiresOnDeviceRecognition = true
@@ -129,17 +370,16 @@ final class SpeechEngine {
         lastPartialAt = Date()
 
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
-            // The recogniser calls back on its own queue; all state lives on main.
-            DispatchQueue.main.async { self?.handle(result: result, error: error) }
+            DispatchQueue.main.async { self?.handleLegacy(result: result, error: error) }
         }
     }
 
-    private func handle(result: SFSpeechRecognitionResult?, error: Error?) {
+    private func handleLegacy(result: SFSpeechRecognitionResult?, error: Error?) {
         if let result {
             let text = result.bestTranscription.formattedString
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if result.isFinal {
-                finish(text, at: Date())
+                finishLegacy(text, at: Date())
                 return
             }
             if text != lastPartial {
@@ -159,9 +399,8 @@ final class SpeechEngine {
                     onError?("Speech: \(message)")
                 }
                 if !lastPartial.isEmpty {
-                    finish(lastPartial, at: Date())
+                    finishLegacy(lastPartial, at: Date())
                 } else {
-                    // Silence, or a task that expired. Rotate quietly.
                     segmentActive = false
                     request?.endAudio()
                     task?.cancel()
@@ -173,8 +412,7 @@ final class SpeechEngine {
         }
     }
 
-    /// End the current utterance: dispatch it, tear the task down, start clean.
-    private func finish(_ text: String, at now: Date) {
+    private func finishLegacy(_ text: String, at now: Date) {
         guard segmentActive else { return }
         segmentActive = false
 
@@ -195,7 +433,7 @@ final class SpeechEngine {
 
     private func scheduleStart(after delay: TimeInterval) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.running, self.task == nil else { return }
+            guard let self, self.running, !self.usingModern, self.task == nil else { return }
             self.startTask()
         }
     }
@@ -205,17 +443,28 @@ final class SpeechEngine {
     private func startTicker() {
         ticker?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.schedule(deadline: .now() + 0.08, repeating: 0.08)
         timer.setEventHandler { [weak self] in self?.checkEndpoint() }
         timer.resume()
         ticker = timer
     }
 
     private func checkEndpoint() {
-        guard running, segmentActive, !lastPartial.isEmpty else { return }
+        guard running, !lastPartial.isEmpty else { return }
         if Date().timeIntervalSince(lastPartialAt) >= endpoint {
-            finish(lastPartial, at: Date())
-            if !audio.isRunning { try? audio.start() }
+            let now = Date()
+            if usingModern {
+                let text = lastPartial
+                let first = firstPartialAt
+                skipFinalUpTo = max(skipFinalUpTo, lastAudioSeconds)
+                lastPartial = ""
+                firstPartialAt = nil
+                onFinal?(text, first, now)
+                modernFinalize?()
+            } else if segmentActive {
+                finishLegacy(lastPartial, at: now)
+                if !audio.isRunning { try? audio.start() }
+            }
         }
     }
 }
