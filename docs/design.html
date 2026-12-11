@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.9 <span class="sep">/</span> 11 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.10 <span class="sep">/</span> 11 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1374,12 +1374,17 @@
 
   <h3>15.14 · Gaze jitter, missing upward gaze, and camera resolution RAM</h3>
   <p><strong>Cancelled (v0.9):</strong> clipping the top 20% of the eye box in <span class="k">pupil(in:)</span>, giving all 153 standardized features the same ridge penalty (which let 144 noisy eye-patch cells outvote <span class="k">my</span> and amplify ±1 px Vision box jitter), and using a fixed <span class="k">alpha = 0.45</span> smoother.</p>
-  <p><strong>Now:</strong> top crop margin reduced from 20% to 4% so upward gaze isn't cut off; column-weighted ridge (<span class="k">0.35×</span> on the 9 geometry/pose columns vs <span class="k">6.0×</span> on the 144 eye-patch columns); and velocity-adaptive One-Euro-style smoothing (<span class="k">0.09</span> when still, ramping to <span class="k">0.55</span> on eye jumps). Schema bumped to <strong>4</strong>. Raising capture from 720p to 1080p would only add ~10–25 MB RAM (still ~90–100 MB total), because frames are read in place and dropped — so fixing the math and smoothing comes before raising pixels.</p>
+  <p><strong>Now:</strong> top crop margin reduced from 20% to 4% so upward gaze isn't cut off; column-weighted ridge (<span class="k">0.15×</span> on the explicit geometry/quadratics/pose columns vs <span class="k">6.0×</span> on the patch columns); and velocity-adaptive One-Euro-style smoothing (<span class="k">0.09</span> when still, ramping to <span class="k">0.55</span> on eye jumps). Raising capture from 720p to 1080p would only add ~10–25 MB RAM (still ~90–100 MB total), because frames are read in place and dropped — so fixing the math and smoothing comes before raising pixels.</p>
+
+  <h3>15.15 · 10-point compass calibration (Enter to register) &amp; edge reachability</h3>
+  <p><strong>Cancelled (v0.10):</strong> the continuous 2-pass serpentine sweep (where 90% of frames sat near the middle and gaze lagged behind the moving dot at the turns, causing ridge regression to shrink predictions toward the center and stop short of the North/South/East/West edges) and the oversized <span class="k">12×6</span> (144-cell) eye patches.</p>
+  <p><strong>Now:</strong> <strong>10 stationary compass targets</strong> across Center, North, North-East, East, South-East, South, South-West, West, North-West, and Center (confirm) at 6% screen margin. You look squarely at the highlighted circle and press <strong>Enter</strong> (or <strong>Space</strong>); JUNE captures ~10 stationary frames around that keypress (the 6 frames already holding steady right before Enter + 4 frames right after) and advances to the next circle.</p>
+  <p><strong>Also now:</strong> compact <strong>6×4 eye patches</strong> (48 cells total, matched to a ~30×10 px webcam eye) plus explicit quadratic terms (<span class="k">mx², my², mx·my</span>) in a 61-feature vector (<span class="k">schema = 5</span>), followed by a linear post-fit axis stretch (<span class="k">GazeModel.rescale</span>) folded directly into <span class="k">wx, wy</span> so looking at the top, bottom, left, and right edges reaches the true screen boundaries without shrinkage. Minimum sample threshold lowered to 45 (<span class="k">values.count >= 16</span> in <span class="k">pupil(in:)</span> for smaller eyes). Debug camera preview moved to the empty lower-left quadrant so all 9 edge/corner circles stay clear.</p>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.9 · 11 Dec 2026<br>
-  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · v0.6 adopted eye patches and head pose · v0.7 fixed Accessibility and added the debug preview · v0.8 adopted the matte slate micro-bar HUD and SpeechAnalyzer · <b>v0.9 fixes the double Accessibility popup, continuous SpeechAnalyzer range tracking, gaze stillness, and upward gaze</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.10 · 11 Dec 2026<br>
+  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · v0.6 adopted eye patches and head pose · v0.7 fixed Accessibility and added the debug preview · v0.8 adopted the matte slate micro-bar HUD and SpeechAnalyzer · v0.9 fixed the double Accessibility popup and gaze jitter · <b>v0.10 switches to 10-point Enter-to-register compass calibration, 6×4 patches, and edge-stretch rescaling</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

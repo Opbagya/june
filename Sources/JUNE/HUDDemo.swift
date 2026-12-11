@@ -134,24 +134,25 @@ final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {
 
     private func tick() {
         let elapsed = Date().timeIntervalSince(startedAt)
-        let lead: TimeInterval = 2.2
-        let duration: TimeInterval = 10
+        let targets = CalibrationPath.targets
+        let perStep: TimeInterval = 1.2
+        let index = min(targets.count - 1, Int(elapsed / perStep))
+        let target = targets[index]
 
-        if elapsed < lead { return }
-        let t = elapsed - lead
-        if t >= duration { return }
+        canvas.activeIndex = index
+        canvas.completedCount = index
+        canvas.guide = target.point
+        canvas.progress = Double(index + 1) / Double(targets.count)
+        canvas.message = "Look at \(target.name)"
+        canvas.submessage = "Press Enter or Space (\(index + 1) / \(targets.count))  \u{00B7}  esc to cancel"
 
-        canvas.message = nil
-        let (point, progress) = CalibrationPath.point(at: t, duration: duration)
-        canvas.guide = point
-        canvas.progress = progress
-        let gaze = CGPoint(x: point.x + sin(t * 2.7) * 0.012 + 0.004,
-                           y: point.y + cos(t * 2.1) * 0.010)
+        let gaze = CGPoint(x: target.point.x + sin(elapsed * 2.4) * 0.015,
+                           y: target.point.y + cos(elapsed * 1.9) * 0.012)
         canvas.gaze = gaze
         canvas.faceFound = true
-        canvas.provisional = t < duration * 0.40
-        canvas.stats = String(format: "eyes 17/s  \u{00B7}  %d frames  \u{00B7}  camera 19/s",
-                              Int(t * 19))
+        canvas.provisional = index < 3
+        canvas.stats = String(format: "camera 19/s  \u{00B7}  face 19/s  \u{00B7}  eyes 18/s  \u{00B7}  %d frames",
+                              Int(elapsed * 18))
         canvas.addTrail(gaze)
         canvas.needsDisplay = true
     }

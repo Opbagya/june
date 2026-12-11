@@ -82,24 +82,17 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 
 ## Calibration
 
-The eye-tracking setup is a full-screen white canvas. A dot sweeps left to
-right, right to left, four times, then does the same sweep a second time. Each
-pass is 15 seconds: keep your head still for the first one, then turn your head
-slowly with the dot for the second. A thin line traces where JUNE thinks you
-are looking, in deep pine green. A hollow ring appears from the first frame and
-becomes a solid dot when the fitted model takes over. Esc cancels.
+The eye-tracking setup is a full-screen white canvas with **10 compass targets**
+(Center, North, NE, East, SE, South, SW, West, NW, Center). Look at the active
+circle and press **Enter** (or **Space**); JUNE captures ~10 stationary frames
+around each keypress and advances automatically. A hollow ring shows the live
+estimate before fitting and becomes a solid pine dot once calibrated. Esc cancels.
 
-The estimator follows Eyeshift's approach (MIT): each eye contributes a 12×6
-greyscale picture, not just one pupil point, plus the pupil-in-eye position,
-eye openness, head yaw/pitch/roll, and the face box. The eye picture is what
-separates "the pupil moved" from "the eyelid came down" or "the head turned";
-the head pose is context the fit subtracts, not the signal.
-
-The fit is a ridge regression on standardised features, stored as 308 numbers
-plus a quality figure in `UserDefaults` (about 5 KB). Calibration ends with the
-average error as a percentage of the screen; above 13% it is rejected rather
-than saved. The schema number discards older models whose feature layout no
-longer matches.
+The estimator combines pupil-in-eye position, its quadratic terms (`mx²`, `my²`,
+`mx·my`), eye openness, head pose (`yaw`, `pitch`, `roll`), face box, and two
+compact 6×4 greyscale eye patches (61 features total). Ridge regression on
+standardised columns is followed by per-axis linear rescaling so predictions
+reach the true edges of the screen. Models above 16% average error are refused.
 
 Camera frames are read in place at 720p, ~18 fps, and dropped. Nothing is
 copied out, encoded, written or sent. `JUNE_GAZE_PRESET=medium` switches to
@@ -118,11 +111,11 @@ without collecting anything.
 
 ## Latency
 
-The recogniser keeps listening. Each utterance is cut after 700 ms of silence,
-dispatched, and a fresh task starts. Typical path:
+The recogniser runs continuously on macOS 26+ `SpeechAnalyzer` (with a 380 ms
+endpointer and 180 ms early execution for unambiguous app/system commands).
 
 ```
-first partial → endpointer 700 ms → parse 1–2 ms → action 5–30 ms → draw
+first partial → 180 ms steady (early act) or 380 ms endpointer → parse 1–2 ms → action 5–30 ms
 ```
 
 Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
@@ -133,7 +126,7 @@ Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
 ./scripts/run.sh                 # build + launch with timings
 ./scripts/build.sh               # build build/JUNE.app
 
-build/JUNE.app/Contents/MacOS/JUNE --self-test          # 74 checks, no TCC
+build/JUNE.app/Contents/MacOS/JUNE --self-test          # 76 checks, no TCC
 build/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
 build/JUNE.app/Contents/MacOS/JUNE --calibration-demo    # canvas only
 build/JUNE.app/Contents/MacOS/JUNE --gaze-demo           # live dot, saved model

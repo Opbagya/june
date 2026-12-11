@@ -1,53 +1,40 @@
 import AppKit
 
-/// Four horizontal sweeps with a short pause at each turn: the boustrophedon
-/// from the design brief, kept deliberately simple.
+/// Ten compass targets covering the center, all four edges, and all four
+/// corners. Discrete Enter/Space capture gives clean stationary fixations at
+/// the true edges instead of lagging behind a moving dot.
 enum CalibrationPath {
-    static let rows = 4
-    static let marginX: CGFloat = 0.08
-    static let pause: TimeInterval = 0.40
-
-    /// One sweep. Calibration runs it twice: head still, then head moving.
-    static let phase: TimeInterval = 15
-    static let phases = 2
-
-    static func point(at elapsed: TimeInterval, duration: TimeInterval) -> (CGPoint, Double) {
-        let sweep = max(0.1, (duration - pause * Double(rows - 1)) / Double(rows))
-        var t = max(0, min(duration, elapsed))
-        let progress = min(1, max(0, elapsed / duration))
-
-        for row in 0..<rows {
-            // Deliberately wide: the middle of the range is interpolated, so
-            // the ends have to be honest.
-            let y = 0.16 + CGFloat(row) * 0.2267
-            let leftToRight = row % 2 == 0
-
-            if t <= sweep {
-                let p = t / sweep
-                let eased = p * p * (3 - 2 * p)
-                let x = leftToRight
-                    ? marginX + (1 - 2 * marginX) * CGFloat(eased)
-                    : (1 - marginX) - (1 - 2 * marginX) * CGFloat(eased)
-                return (CGPoint(x: x, y: y), progress)
-            }
-            t -= sweep
-
-            if row < rows - 1, t <= pause {
-                let x = leftToRight ? 1 - marginX : marginX
-                return (CGPoint(x: x, y: y), progress)
-            }
-            t -= pause
-        }
-        return (CGPoint(x: 1 - marginX, y: 0.16 + CGFloat(rows - 1) * 0.2267), 1)
+    struct Target {
+        let name: String
+        let point: CGPoint
     }
+
+    static let targets: [Target] = [
+        Target(name: "Center",                   point: CGPoint(x: 0.50, y: 0.50)),
+        Target(name: "Top Center · North",       point: CGPoint(x: 0.50, y: 0.06)),
+        Target(name: "Top Right · North-East",   point: CGPoint(x: 0.94, y: 0.06)),
+        Target(name: "Right · East",             point: CGPoint(x: 0.94, y: 0.50)),
+        Target(name: "Bottom Right · South-East",point: CGPoint(x: 0.94, y: 0.94)),
+        Target(name: "Bottom Center · South",    point: CGPoint(x: 0.50, y: 0.94)),
+        Target(name: "Bottom Left · South-West", point: CGPoint(x: 0.06, y: 0.94)),
+        Target(name: "Left · West",              point: CGPoint(x: 0.06, y: 0.50)),
+        Target(name: "Top Left · North-West",    point: CGPoint(x: 0.06, y: 0.06)),
+        Target(name: "Center · Confirm",         point: CGPoint(x: 0.50, y: 0.50))
+    ]
 }
 
 final class CalibrationCanvas: NSView {
+
+    var targets: [CalibrationPath.Target] = CalibrationPath.targets
+    var activeIndex: Int?
+    var completedCount = 0
+    var capturingTarget = false
 
     var guide: CGPoint?
     var gaze: CGPoint?
     var faceFound = true
     var message: String?
+    var submessage: String?
     var note: String?
     var stats: String?
     var provisional = false
@@ -60,10 +47,14 @@ final class CalibrationCanvas: NSView {
     override var isOpaque: Bool { true }
 
     func reset() {
+        activeIndex = nil
+        completedCount = 0
+        capturingTarget = false
         guide = nil
         gaze = nil
         faceFound = true
         message = nil
+        submessage = nil
         note = nil
         stats = nil
         provisional = false
@@ -82,7 +73,7 @@ final class CalibrationCanvas: NSView {
         NSColor.white.setFill()
         bounds.fill()
 
-        drawGuidePath()
+        drawCompassTargets()
         drawDebugPreview()
         drawTrail()
         drawGaze()
@@ -94,18 +85,28 @@ final class CalibrationCanvas: NSView {
         CGPoint(x: p.x * bounds.width, y: p.y * bounds.height)
     }
 
-    private func drawGuidePath() {
-        let path = NSBezierPath()
-        path.lineWidth = 1
-        path.lineJoinStyle = .round
-        let steps = 320
-        for i in 0...steps {
-            let t = Double(i) / Double(steps) * CalibrationPath.phase
-            let p = place(CalibrationPath.point(at: t, duration: CalibrationPath.phase).0)
-            if i == 0 { path.move(to: p) } else { path.line(to: p) }
+    private func drawCompassTargets() {
+        let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
+
+        // Draw faint guide circles for all 9 unique positions.
+        for (idx, t) in targets.enumerated() {
+            if idx == targets.count - 1 && idx == 9 { continue } // final center overlaps idx 0
+            let c = place(t.point)
+            let isDone = idx < completedCount
+            let isActive = idx == activeIndex || (activeIndex == targets.count - 1 && idx == 0)
+
+            if isActive { continue }
+
+            let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 14, y: c.y - 14, width: 28, height: 28))
+            ring.lineWidth = 1
+            (isDone ? accent.withAlphaComponent(0.35) : NSColor(calibratedWhite: 0.88, alpha: 1)).setStroke()
+            ring.stroke()
+
+            if isDone {
+                accent.withAlphaComponent(0.55).setFill()
+                NSBezierPath(ovalIn: NSRect(x: c.x - 3, y: c.y - 3, width: 6, height: 6)).fill()
+            }
         }
-        NSColor(calibratedWhite: 0.93, alpha: 1).setStroke()
-        path.stroke()
     }
 
     private func drawTrail() {
@@ -127,8 +128,6 @@ final class CalibrationCanvas: NSView {
         let center = place(gaze)
         let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
 
-        // Hollow while the mapping is still a guess, solid once it is the
-        // fitted model. The shape says which one you are looking at.
         if provisional {
             let ring = NSBezierPath(ovalIn: NSRect(x: center.x - 11, y: center.y - 11,
                                                    width: 22, height: 22))
@@ -153,33 +152,54 @@ final class CalibrationCanvas: NSView {
     }
 
     private func drawGuideDot() {
-        guard let guide else { return }
-        let center = place(guide)
-        NSColor(calibratedWhite: 0.10, alpha: 1).setFill()
-        NSBezierPath(ovalIn: NSRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10)).fill()
+        let targetPoint: CGPoint?
+        if let idx = activeIndex, idx < targets.count {
+            targetPoint = targets[idx].point
+        } else {
+            targetPoint = guide
+        }
+        guard let p = targetPoint else { return }
+
+        let center = place(p)
+        let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
+
+        // Outer circle on the active target so eyes have a clear anchor.
+        let r: CGFloat = capturingTarget ? 22 : 18
+        let outer = NSBezierPath(ovalIn: NSRect(x: center.x - r, y: center.y - r,
+                                                width: r * 2, height: r * 2))
+        outer.lineWidth = capturingTarget ? 2.5 : 1.5
+        (capturingTarget ? accent : NSColor(calibratedWhite: 0.16, alpha: 0.85)).setStroke()
+        outer.stroke()
+
+        if capturingTarget {
+            accent.withAlphaComponent(0.12).setFill()
+            outer.fill()
+        }
+
+        // Crisp center dot.
+        (capturingTarget ? accent : NSColor(calibratedWhite: 0.10, alpha: 1)).setFill()
+        NSBezierPath(ovalIn: NSRect(x: center.x - 4.5, y: center.y - 4.5, width: 9, height: 9)).fill()
     }
 
-    /// Build-time live camera & landmark view (press P to toggle).
+    /// Build-time live camera & landmark view (press P to toggle), tucked into
+    /// the empty lower-left quadrant so none of the 9 outer/center circles are covered.
     private func drawDebugPreview() {
         guard showDebugPreview, let frame = debugFrame,
               frame.size.width > 0, frame.size.height > 0 else { return }
 
-        let cardW: CGFloat = 264
+        let cardW: CGFloat = 248
         let videoH = cardW * (frame.size.height / frame.size.width)
-        let footerH: CGFloat = 46
-        let cardRect = NSRect(x: bounds.width - cardW - 20,
-                              y: bounds.height - (videoH + footerH) - 38,
-                              width: cardW,
-                              height: videoH + footerH)
-        let videoRect = NSRect(x: cardRect.minX, y: cardRect.minY,
-                               width: cardW, height: videoH)
+        let footerH: CGFloat = 44
+        let cardH = videoH + footerH
+        let cardX = max(24, min(bounds.width - cardW - 24, bounds.width * 0.27 - cardW / 2))
+        let cardY = max(48, min(bounds.height - cardH - 42, bounds.height * 0.72 - cardH / 2))
+        let cardRect = NSRect(x: cardX, y: cardY, width: cardW, height: cardH)
+        let videoRect = NSRect(x: cardRect.minX, y: cardRect.minY, width: cardW, height: videoH)
 
-        // Card backdrop
         NSColor(calibratedWhite: 0.10, alpha: 0.96).setFill()
         let bg = NSBezierPath(roundedRect: cardRect, xRadius: 8, yRadius: 8)
         bg.fill()
 
-        // Mirrored camera frame inside videoRect
         if let ctx = NSGraphicsContext.current?.cgContext {
             ctx.saveGState()
             let clip = NSBezierPath(roundedRect: videoRect, xRadius: 8, yRadius: 8)
@@ -190,7 +210,6 @@ final class CalibrationCanvas: NSView {
             ctx.restoreGState()
         }
 
-        // Convert Vision pixel coords (bottom-left origin) -> mirrored videoRect (top-left origin)
         func mapPoint(_ p: CGPoint) -> CGPoint {
             let x = videoRect.minX + (1.0 - p.x / frame.size.width) * videoRect.width
             let y = videoRect.minY + (1.0 - p.y / frame.size.height) * videoRect.height
@@ -218,7 +237,6 @@ final class CalibrationCanvas: NSView {
             path.stroke()
         }
 
-        // Face bounding box (normalised -> pixel)
         if let fb = frame.faceBox {
             let pix = CGRect(x: fb.minX * frame.size.width,
                              y: fb.minY * frame.size.height,
@@ -230,12 +248,10 @@ final class CalibrationCanvas: NSView {
             rectPath.stroke()
         }
 
-        // Face outline & nose
         strokePoints(frame.faceContour, color: NSColor.white.withAlphaComponent(0.45), width: 1, closed: false)
         strokePoints(frame.nose, color: NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.25, alpha: 0.92), width: 1.3, closed: true)
         strokePoints(frame.noseCrest, color: NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.25, alpha: 0.92), width: 1.3, closed: false)
 
-        // 12×6 eye crop rectangles
         if let lc = frame.leftCrop {
             let p = NSBezierPath(rect: mapRect(lc))
             p.lineWidth = 1
@@ -249,12 +265,10 @@ final class CalibrationCanvas: NSView {
             p.stroke()
         }
 
-        // Eye contours
         let eyeColor = NSColor(calibratedRed: 0.30, green: 0.88, blue: 0.52, alpha: 0.95)
         strokePoints(frame.leftEye, color: eyeColor, width: 1.2, closed: true)
         strokePoints(frame.rightEye, color: eyeColor, width: 1.2, closed: true)
 
-        // Pupil dots + crosshairs
         for pupil in [frame.leftPupil, frame.rightPupil].compactMap({ $0 }) {
             let m = mapPoint(pupil)
             let cross = NSBezierPath()
@@ -270,10 +284,9 @@ final class CalibrationCanvas: NSView {
             NSBezierPath(ovalIn: NSRect(x: m.x - 2.5, y: m.y - 2.5, width: 5, height: 5)).fill()
         }
 
-        // Bottom strip: zoomed 12×6 eye patches + pose readout (mirror order: right eye on left)
         let stripY = videoRect.maxY + 8
         drawMiniPatch(frame.rightPatch, at: NSPoint(x: cardRect.minX + 8, y: stripY), label: "R")
-        drawMiniPatch(frame.leftPatch, at: NSPoint(x: cardRect.minX + 68, y: stripY), label: "L")
+        drawMiniPatch(frame.leftPatch, at: NSPoint(x: cardRect.minX + 66, y: stripY), label: "L")
 
         let deg = 180.0 / Double.pi
         let info = String(format: "y %+.0f° p %+.0f° r %+.0f°\nopen %.2f · P hide",
@@ -282,18 +295,17 @@ final class CalibrationCanvas: NSView {
             .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular),
             .foregroundColor: NSColor.white.withAlphaComponent(0.75)
         ]
-        (info as NSString).draw(at: NSPoint(x: cardRect.minX + 128, y: stripY + 2),
+        (info as NSString).draw(at: NSPoint(x: cardRect.minX + 124, y: stripY + 2),
                                 withAttributes: infoAttrs)
 
-        // Outer border
         NSColor.black.withAlphaComponent(0.22).setStroke()
         bg.lineWidth = 1
         bg.stroke()
     }
 
     private func drawMiniPatch(_ patch: [Double]?, at origin: NSPoint, label: String) {
-        let cellW: CGFloat = 4.2
-        let cellH: CGFloat = 4.2
+        let cellW: CGFloat = 8.4
+        let cellH: CGFloat = 6.3
         let cols = GazeFeatures.patchWidth
         let rows = GazeFeatures.patchHeight
         let box = NSRect(x: origin.x, y: origin.y,
@@ -305,7 +317,7 @@ final class CalibrationCanvas: NSView {
         if let patch, patch.count == cols * rows {
             for r in 0..<rows {
                 for c in 0..<cols {
-                    let v = patch[r * cols + (cols - 1 - c)] // mirrored horizontally
+                    let v = patch[r * cols + (cols - 1 - c)]
                     let g = CGFloat(min(1, max(0, (v + 2.0) / 4.0)))
                     NSColor(calibratedWhite: g, alpha: 1).setFill()
                     NSRect(x: origin.x + CGFloat(c) * cellW,
@@ -326,38 +338,40 @@ final class CalibrationCanvas: NSView {
     }
 
     private func drawChrome() {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 22, weight: .regular),
+            .foregroundColor: NSColor(calibratedWhite: 0.14, alpha: 1),
+            .paragraphStyle: paragraph
+        ]
+        let subtitleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
+            .foregroundColor: NSColor(calibratedWhite: 0.45, alpha: 1),
+            .paragraphStyle: paragraph
+        ]
+
         if let message {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = .center
+            // Sit cleanly in the upper-middle band (between North y=0.06 and Center y=0.50).
+            let y = activeIndex != nil ? bounds.height * 0.26 : bounds.midY - 54
+            let titleRect = NSRect(x: 0, y: y, width: bounds.width, height: 32)
+            (message as NSString).draw(in: titleRect, withAttributes: titleAttrs)
 
-            let title: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 24, weight: .regular),
-                .foregroundColor: NSColor(calibratedWhite: 0.12, alpha: 1),
-                .paragraphStyle: paragraph
-            ]
-            let subtitle: [NSAttributedString.Key: Any] = [
+            let sub = submessage ?? "esc to cancel"
+            let hintRect = NSRect(x: 0, y: y + 32, width: bounds.width, height: 20)
+            (sub as NSString).draw(in: hintRect, withAttributes: subtitleAttrs)
+        }
+
+        let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}"
+                          : (provisional ? "Hollow ring = live estimate  \u{00B7}  solid dot = calibrated" : nil))
+        if let hint {
+            let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: NSColor(calibratedWhite: 0.48, alpha: 1),
-                .paragraphStyle: paragraph
+                .foregroundColor: NSColor(calibratedWhite: 0.55, alpha: 1)
             ]
-
-            let titleRect = NSRect(x: 0, y: bounds.midY - 54, width: bounds.width, height: 34)
-            (message as NSString).draw(in: titleRect, withAttributes: title)
-
-            let hintRect = NSRect(x: 0, y: bounds.midY - 20, width: bounds.width, height: 18)
-            ("Follow it with your eyes  \u{00B7}  esc to cancel" as NSString)
-                .draw(in: hintRect, withAttributes: subtitle)
-        } else {
-            let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}"
-                              : (provisional ? "Estimating \u{00B7} calibration in progress" : nil))
-            if let hint {
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                    .foregroundColor: NSColor(calibratedWhite: 0.55, alpha: 1)
-                ]
-                (hint as NSString).draw(at: NSPoint(x: 24, y: bounds.height - 34),
-                                        withAttributes: attributes)
-            }
+            (hint as NSString).draw(at: NSPoint(x: 24, y: bounds.height - 34),
+                                    withAttributes: attributes)
         }
 
         if let stats {
@@ -368,7 +382,7 @@ final class CalibrationCanvas: NSView {
             (stats as NSString).draw(at: NSPoint(x: 24, y: 20), withAttributes: attributes)
         }
 
-        let barY = bounds.height - 26
+        let barY = bounds.height - 12
         NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
         NSRect(x: 0, y: barY, width: bounds.width, height: 2).fill()
 
@@ -380,6 +394,7 @@ final class CalibrationCanvas: NSView {
 
 final class CalibrationWindow: NSWindow {
     var onEscape: (() -> Void)?
+    var onConfirm: (() -> Void)?
     var onTogglePreview: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
@@ -388,6 +403,10 @@ final class CalibrationWindow: NSWindow {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
             onEscape?()
+            return
+        }
+        if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49 {
+            onConfirm?()
             return
         }
         if event.charactersIgnoringModifiers?.lowercased() == "p" {
@@ -403,22 +422,16 @@ final class CalibrationController {
     private let window: CalibrationWindow
     private let canvas: CalibrationCanvas
     private let tracker = GazeTracker()
-    private var timer: Timer?
-    private var startedAt = Date()
-    private var collectingStarted = false
-    private var finished = false
 
-    private let lead: TimeInterval = 2.6
-    private var total: TimeInterval {
-        CalibrationPath.phase * Double(CalibrationPath.phases)
-    }
+    private var currentIndex = 0
+    private var capturing = false
+    private var finished = false
 
     private var onFinish: ((Int, Double) -> Void)?
     private var onCancel: (() -> Void)?
     private var onError: ((String) -> Void)?
     private var parentWindow: NSWindow?
-    private var eyesSeenAt: Date?
-    private var lastFitError: Double = 1
+    private var eyesSeen = false
     private var seenTotal = 0
 
     init() {
@@ -436,6 +449,7 @@ final class CalibrationController {
         window.isReleasedWhenClosed = false
         window.contentView = canvas
         window.onEscape = { [weak self] in self?.cancel() }
+        window.onConfirm = { [weak self] in self?.confirmCurrent() }
         window.onTogglePreview = { [weak self] in
             guard let self else { return }
             self.canvas.showDebugPreview.toggle()
@@ -465,28 +479,33 @@ final class CalibrationController {
             return
         }
 
-        // Keep the setup window hidden but alive while the white canvas is up.
         parent?.orderOut(nil)
+
+        currentIndex = 0
+        capturing = false
+        finished = false
+        eyesSeen = false
+        seenTotal = 0
 
         canvas.frame = screen.frame
         canvas.reset()
-        canvas.message = "Follow the dot with your eyes"
+        canvas.provisional = true
+        updatePrompt()
+
         window.setFrame(screen.frame, display: true)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
+        tracker.beginCollecting()
+
         tracker.onGaze = { [weak self] point, found, provisional in
-            guard let self else { return }
-            if found { self.eyesSeenAt = Date() }
+            guard let self, !self.finished else { return }
+            if found { self.eyesSeen = true }
             self.canvas.gaze = point
             self.canvas.faceFound = found
             self.canvas.provisional = provisional
             if let point { self.canvas.addTrail(point) }
             self.canvas.needsDisplay = true
-        }
-
-        tracker.onFit = { [weak self] rms in
-            self?.lastFitError = rms
         }
 
         tracker.onCounters = { [weak self] faces, eyes, total in
@@ -503,77 +522,55 @@ final class CalibrationController {
             self.canvas.debugFrame = snapshot
             self.canvas.needsDisplay = true
         }
-
-        startedAt = Date()
-        collectingStarted = false
-        finished = false
-        eyesSeenAt = nil
-        seenTotal = 0
-        canvas.provisional = true
-
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
     }
 
-    private func tick() {
-        guard !finished else { return }
-        let elapsed = Date().timeIntervalSince(startedAt)
+    private func updatePrompt() {
+        let targets = CalibrationPath.targets
+        guard currentIndex < targets.count else { return }
+        let target = targets[currentIndex]
+        canvas.activeIndex = currentIndex
+        canvas.completedCount = currentIndex
+        canvas.guide = target.point
+        canvas.progress = Double(currentIndex) / Double(targets.count)
+        canvas.message = "Look at \(target.name)"
+        canvas.submessage = "Press Enter or Space (\(currentIndex + 1) / \(targets.count))  \u{00B7}  esc to cancel"
+        canvas.note = nil
+        canvas.needsDisplay = true
+    }
 
-        if eyesSeenAt == nil {
-            canvas.note = elapsed > 5.5
-                ? "No eyes yet \u{2014} sit in front of the camera, face lit"
-                : "Looking for your eyes\u{2026}"
-        } else {
-            let t = max(0, elapsed - lead)
-            let phase = min(CalibrationPath.phases - 1,
-                            Int(t / CalibrationPath.phase))
-            let local = t - Double(phase) * CalibrationPath.phase
-            if phase == 0 {
-                canvas.note = local < 4 ? "Keep your head still" : nil
-            } else {
-                canvas.note = local < 3
-                    ? "Now turn your head slowly with the dot"
-                    : "Keep looking at the dot while your head moves"
-            }
-        }
+    private func confirmCurrent() {
+        guard !finished, !capturing else { return }
+        let targets = CalibrationPath.targets
+        guard currentIndex < targets.count else { return }
 
-        if elapsed < lead {
-            canvas.message = "Follow the dot with your eyes"
-            canvas.progress = 0
+        guard eyesSeen else {
+            canvas.note = "No eyes detected yet \u{2014} face the camera with good light"
             canvas.needsDisplay = true
             return
         }
 
-        let t = elapsed - lead
-        if t >= total {
-            finish()
-            return
-        }
-
-        canvas.message = nil
-        let phase = min(CalibrationPath.phases - 1,
-                        Int(t / CalibrationPath.phase))
-        let local = t - Double(phase) * CalibrationPath.phase
-        let (point, _) = CalibrationPath.point(at: local, duration: CalibrationPath.phase)
-        canvas.guide = point
-        canvas.progress = t / total
-        tracker.setGuide(point)
-
-        if !collectingStarted {
-            collectingStarted = true
-            tracker.beginCollecting()
-        }
+        capturing = true
+        canvas.capturingTarget = true
+        canvas.note = "Recording gaze\u{2026}"
         canvas.needsDisplay = true
+
+        let target = targets[currentIndex]
+        tracker.captureTarget(target.point) { [weak self] _ in
+            guard let self, !self.finished else { return }
+            self.capturing = false
+            self.canvas.capturingTarget = false
+            self.currentIndex += 1
+            if self.currentIndex >= targets.count {
+                self.finish()
+            } else {
+                self.updatePrompt()
+            }
+        }
     }
 
     private func finish() {
         guard !finished else { return }
         finished = true
-        timer?.invalidate()
-        timer = nil
 
         let result = tracker.finishCollecting()
         tracker.stop()
@@ -582,20 +579,22 @@ final class CalibrationController {
         tracker.onCounters = nil
         tracker.onDebug = nil
 
-        lastFitError = result.rms
         let percent = Int((result.rms * 100).rounded())
 
+        canvas.activeIndex = nil
+        canvas.completedCount = CalibrationPath.targets.count
         canvas.guide = nil
         canvas.note = nil
         canvas.debugFrame = nil
         canvas.provisional = false
         canvas.progress = 1
+        canvas.submessage = nil
         if result.ok {
             canvas.message = "Calibrated \u{00B7} \(percent)% average error"
-        } else if result.frames < GazeFeatures.minimumSamples + 60 {
-            canvas.message = "Not enough data \u{2014} try again"
+        } else if result.frames < GazeFeatures.minimumSamples {
+            canvas.message = "Not enough eye frames \u{2014} try again"
         } else {
-            canvas.message = "That didn\u{2019}t line up \u{2014} try again"
+            canvas.message = "That didn\u{2019}t line up (\(percent)%) \u{2014} try again"
         }
         canvas.needsDisplay = true
 
@@ -618,8 +617,6 @@ final class CalibrationController {
     private func cancel() {
         guard !finished else { return }
         finished = true
-        timer?.invalidate()
-        timer = nil
         tracker.stop()
         tracker.onGaze = nil
         tracker.onDebug = nil

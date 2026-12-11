@@ -182,21 +182,26 @@ enum SelfTest {
             f[0] = 1
             f[1] = mx
             f[2] = my
-            f[3] = 0.35
-            f[7] = 0.5
-            f[8] = 0.5
-            f[9] = 0.2
+            f[3] = mx * mx
+            f[4] = my * my
+            f[5] = mx * my
+            f[6] = 0.35
+            f[10] = 0.5
+            f[11] = 0.5
+            f[12] = 0.2
             return f
         }
 
+        // Train directly on the 10-point compass targets (10 samples each)
+        // and verify that North/South/East/West all reach the true edges.
         var samples: [GazeSample] = []
-        for i in 0..<28 {
-            for j in 0..<28 {
-                let fx = Double(i) / 27
-                let fy = Double(j) / 27
-                let mx = 0.24 + fx * 0.52
-                let my = 0.24 + fy * 0.52
-                samples.append(GazeSample(features: feature(mx, my), x: fx, y: fy))
+        for t in CalibrationPath.targets {
+            let mx = 0.28 + Double(t.point.x) * 0.44
+            let my = 0.28 + Double(t.point.y) * 0.44
+            for _ in 0..<10 {
+                samples.append(GazeSample(features: feature(mx, my),
+                                          x: Double(t.point.x),
+                                          y: Double(t.point.y)))
             }
         }
 
@@ -204,29 +209,33 @@ enum SelfTest {
             fail("fit returns a model")
             return
         }
-        check("fit error under 2%", fit.rms < 0.02)
+        check("fit error under 3%", fit.rms < 0.03)
 
         func point(_ mx: Double, _ my: Double) -> CGPoint? {
             fit.model.point(feature(mx, my))
         }
 
-        if let up = point(0.5, 0.30), let down = point(0.5, 0.70) {
-            check("looking down moves the dot down", down.y > up.y + 0.2)
+        if let north = point(0.50, 0.28 + 0.06 * 0.44),
+           let south = point(0.50, 0.28 + 0.94 * 0.44) {
+            check("north reaches the top edge", north.y < 0.12)
+            check("south reaches the bottom edge", south.y > 0.88)
         } else {
-            fail("vertical probe")
+            fail("vertical edge probe")
         }
 
-        if let left = point(0.30, 0.5), let right = point(0.70, 0.5) {
-            check("looking right moves the dot right", right.x > left.x + 0.2)
+        if let west = point(0.28 + 0.06 * 0.44, 0.50),
+           let east = point(0.28 + 0.94 * 0.44, 0.50) {
+            check("west reaches the left edge", west.x < 0.12)
+            check("east reaches the right edge", east.x > 0.88)
         } else {
-            fail("horizontal probe")
+            fail("horizontal edge probe")
         }
 
-        check("eye patches and head pose are in the vector",
-              GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 154)
-        check("old models are refused", GazeModel.schema == 4)
+        check("eye patches, quadratics, and pose are in the vector",
+              GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 61)
+        check("old models are refused", GazeModel.schema == 5)
         check("too few samples are refused",
-              GazeModel.fit(Array(samples.prefix(40))) == nil)
+              GazeModel.fit(Array(samples.prefix(20))) == nil)
 
         gazePixels()
 
@@ -294,12 +303,12 @@ enum SelfTest {
             fail("eye patch from synthetic eye")
             return
         }
-        check("eye patch has 72 cells", patch.count == 72)
+        check("eye patch has 24 cells", patch.count == 24)
         if let dark = patch.enumerated().min(by: { $0.element < $1.element }) {
             let col = dark.offset % GazeFeatures.patchWidth
             let row = dark.offset / GazeFeatures.patchWidth
-            check("patch puts the pupil right of centre", col >= 6 && col <= 9)
-            check("patch puts the pupil near the top", row <= 3)
+            check("patch puts the pupil right of centre", col >= 3 && col <= 5)
+            check("patch puts the pupil near the top", row <= 1)
         }
     }
 

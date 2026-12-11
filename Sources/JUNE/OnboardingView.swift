@@ -163,7 +163,7 @@ struct OnboardingView: View {
                     .foregroundStyle(JColor.ink)
                 Text(state.calibrated
                      ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
-                     : "Two 15-second passes \u{00B7} head still, then moving")
+                     : "10 points \u{00B7} look at each circle and press Enter")
                     .font(.system(size: 12))
                     .foregroundStyle(JColor.secondary)
             }
@@ -215,7 +215,7 @@ struct OnboardingView: View {
                 if !state.canStart {
                     Text("Needs \(state.missing.joined(separator: ", "))")
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(JColor.muted)
+                        .foregroundStyle(JColor.secondary)
                 }
             }
         }
@@ -290,43 +290,26 @@ struct PrimaryButtonStyle: ButtonStyle {
 struct GazeDiagram: View {
     var body: some View {
         Canvas { context, size in
-            let inset: CGFloat = 6
-            let rows = 3
-            var path = Path()
-            var dots: [CGPoint] = []
-            var previousEnd: CGPoint?
+            let cols: [CGFloat] = [10, size.width / 2, size.width - 10]
+            let rows: [CGFloat] = [9, size.height / 2, size.height - 9]
+            let box = CGRect(x: cols[0], y: rows[0],
+                             width: cols[2] - cols[0], height: rows[2] - rows[0])
+            context.stroke(Path(box),
+                           with: .color(JColor.hairline),
+                           style: StrokeStyle(lineWidth: 1))
 
-            for row in 0..<rows {
-                let y = size.height * (0.24 + CGFloat(row) * 0.26)
-                let left = CGPoint(x: inset, y: y)
-                let right = CGPoint(x: size.width - inset, y: y)
-                let start = row % 2 == 0 ? left : right
-                let end = row % 2 == 0 ? right : left
-
-                if let previousEnd {
-                    path.move(to: previousEnd)
-                    path.addLine(to: start)
+            for r in 0..<3 {
+                for c in 0..<3 {
+                    let pt = CGPoint(x: cols[c], y: rows[r])
+                    let isNorth = (r == 0 && c == 1)
+                    let radius: CGFloat = isNorth ? 3.2 : 2.3
+                    let rect = CGRect(x: pt.x - radius, y: pt.y - radius,
+                                      width: radius * 2, height: radius * 2)
+                    context.fill(Path(ellipseIn: rect),
+                                 with: .color(isNorth ? JColor.accent : JColor.secondary.opacity(0.45)))
                 }
-                path.move(to: start)
-                path.addLine(to: end)
-
-                dots.append(start)
-                dots.append(end)
-                previousEnd = end
-            }
-
-            context.stroke(path,
-                           with: .color(JColor.accent.opacity(0.4)),
-                           style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
-
-            for (index, point) in dots.enumerated() {
-                let radius: CGFloat = (index == 0 || index == dots.count - 1) ? 2.6 : 1.6
-                let rect = CGRect(x: point.x - radius, y: point.y - radius,
-                                  width: radius * 2, height: radius * 2)
-                context.fill(Path(ellipseIn: rect),
-                             with: .color(index == dots.count - 1 ? JColor.accent : JColor.hairline))
             }
         }
-        .accessibilityLabel("Calibration path")
+        .accessibilityLabel("10-point compass calibration")
     }
 }
