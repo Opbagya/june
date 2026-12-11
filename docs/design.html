@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.6 <span class="sep">/</span> 11 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.7 <span class="sep">/</span> 11 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1330,7 +1330,8 @@
   <h3>15.5 · Permission buttons, live Accessibility check, and staying on screen</h3>
   <p><strong>Cancelled:</strong> a second button label, "Open Settings", for a permission macOS had denied. Two words were clunky.</p>
   <p><strong>Cancelled (v0.6):</strong> calling every ungranted row "Allow" even when macOS has already answered or has no system prompt, and relying on <span class="k">AXIsProcessTrusted()</span> alone to detect when Accessibility was turned on.</p>
-  <p><strong>Now:</strong> rows that have not been asked yet say <strong>Allow</strong>; rows that need System Settings (including Accessibility, or a previously denied prompt) say <strong>Open</strong>; granted rows show <strong>On</strong>. Accessibility is probed live via <span class="k">AX.isTrustedLive()</span> (a harmless <span class="k">kAXFocusedUIElementAttribute</span> check against the system-wide element), because <span class="k">AXIsProcessTrusted()</span> can cache the launch-time <span class="k">false</span> value until the app is relaunched.</p>
+  <p><strong>Cancelled (v0.6.1):</strong> probing <span class="k">AXUIElementCreateSystemWide()</span> for <span class="k">kAXFocusedUIElementAttribute</span>. Whenever JUNE itself is the frontmost window, an untrusted process is still allowed to read its own focused element, so macOS returned <span class="k">.success</span> instead of <span class="k">.apiDisabled</span> — making Accessibility flash between <strong>On</strong> (when JUNE was active) and <strong>Open</strong> (when a system alert or Settings took focus).</p>
+  <p><strong>Now:</strong> rows that have not been asked yet say <strong>Allow</strong>; rows that need System Settings (including Accessibility, or a previously denied prompt) say <strong>Open</strong>; granted rows show <strong>On</strong>. Accessibility is probed live via <span class="k">AX.isTrustedLive()</span> against another process (<span class="k">com.apple.dock</span>, checking <span class="k">kAXRoleAttribute == .success</span>), which always fails with <span class="k">.apiDisabled</span> when untrusted regardless of which window is frontmost.</p>
   <p><strong>Also now:</strong> the setup window no longer vanishes behind permission sheets or System Settings. <span class="k">hidesOnDeactivate</span> is <span class="k">false</span>, the app temporarily switches to <span class="k">.regular</span> activation policy while setup is open (returning to <span class="k">.accessory</span> when JUNE starts), mic/speech/camera prompts bring JUNE forward right after dismissal, and flipping Accessibility on in Settings brings the setup window back forward once.</p>
 
   <h3>15.6 · A calibration that can be wrong, and says so</h3>
@@ -1356,11 +1357,14 @@
   <h3>15.10 · 480p or 720p — measured memory and why 480p is worth retrying now</h3>
   <p><strong>Measured on this Mac:</strong> running <span class="k">--calibration-demo</span> with <span class="k">JUNE_GAZE_PRESET=high</span> (720p) vs <span class="k">medium</span> (480p) measured <strong>73.6 MB RSS / 4.4% CPU</strong> at 720p vs <strong>73.3 MB RSS / 4.4% CPU</strong> at 480p. A 1280×720 BGRA frame is 3.7 MB vs 1.2 MB at 640×480, and AVFoundation keeps a small buffer pool while Vision reads in place — so the RAM difference is negligible (&lt; 1 MB measured here; at most ~10–20 MB peak).</p>
   <p><strong>Why 480p is worth retrying now:</strong> the new features are 12×6 patches, not a thresholded blob. At 480p an eye is still about 35×12 pixels, and a 12×6 patch is a bilinear resample of that, so the picture survives the resolution drop in a way the centroid's contrast threshold did not. Let's test 720p with the new Eyeshift-style pipeline first, then test <span class="k">JUNE_GAZE_PRESET=medium</span> (480p) if you want to compare accuracy and responsiveness.</p>
+
+  <h3>15.11 · Live tracker debug overlay (build-time only)</h3>
+  <p><strong>Now (temporary while developing):</strong> both calibration and <span class="k">--gaze-demo</span> render a small mirrored camera inset in the bottom-right corner showing the live face box, face contour, nose and nose crest, green eye contours, blue 12×6 patch crop boxes, detected pupil crosshairs, the two enlarged 12×6 greyscale patches, and yaw/pitch/roll degrees. Press <span class="k">P</span> to hide/show it, or set <span class="k">JUNE_NO_PREVIEW=1</span>. This is strictly a build-time diagnostic and must be turned off before user release, consistent with the no-camera-preview rule.</p>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.6 · 11 Dec 2026<br>
-  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · <b>v0.6 adopts eye patches and head pose, with a two-pass calibration</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.7 · 11 Dec 2026<br>
+  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · v0.6 adopted eye patches and head pose · <b>v0.7 fixes the Accessibility live probe via Dock and adds a temporary build-time face/eye debug preview</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

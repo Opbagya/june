@@ -2,6 +2,7 @@ import AVFoundation
 import Vision
 import CoreGraphics
 import CoreVideo
+import VideoToolbox
 import Foundation
 
 // MARK: - Model
@@ -225,6 +226,34 @@ enum GazeModelStore {
     }
 }
 
+// MARK: - Debug snapshot
+
+/// Build-time diagnostic snapshot of one camera frame: the camera image plus
+/// the face, nose, eye contours, patch crop boxes, and pupil points JUNE read
+/// from it. Strictly for development (`JUNE_NO_PREVIEW=1` turns it off).
+struct GazeDebugFrame {
+    static let enabled = ProcessInfo.processInfo.environment["JUNE_NO_PREVIEW"] == nil
+
+    let image: CGImage
+    let size: CGSize                // pixel dimensions
+    let faceBox: CGRect?            // normalised Vision coordinates (origin bottom-left)
+    let faceContour: [CGPoint]      // pixel coordinates (origin bottom-left)
+    let nose: [CGPoint]
+    let noseCrest: [CGPoint]
+    let leftEye: [CGPoint]
+    let rightEye: [CGPoint]
+    let leftCrop: CGRect?
+    let rightCrop: CGRect?
+    let leftPupil: CGPoint?
+    let rightPupil: CGPoint?
+    let leftPatch: [Double]?
+    let rightPatch: [Double]?
+    let yaw: Double
+    let pitch: Double
+    let roll: Double
+    let openness: Double
+}
+
 // MARK: - Tracker
 
 /// Low-resolution camera frames in, a coarse screen point out. Frames are
@@ -237,6 +266,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     /// Frames with a face, frames with usable eyes, frames at all. Feeds the
     /// live counter on the canvas, so a silent failure is visible.
     var onCounters: ((Int, Int, Int) -> Void)?
+    var onDebug: ((GazeDebugFrame) -> Void)?
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
@@ -365,11 +395,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         totalWindow += 1
         if faces.first != nil { faceWindow += 1 }
 
-        let features = faces.first.flatMap { Self.features($0, pixel: pixel) }
-        if features != nil { seenWindow += 1 }
+        let extracted = faces.first.flatMap { Self.extract($0, pixel: pixel) }
+        if extracted != nil { seenWindow += 1 }
         emitCounters()
 
-        guard let features else {
+        if GazeDebugFrame.enabled, onDebug != nil,
+           let snapshot = Self.debugSnapshot(face: faces.first, pixel: pixel, extracted: extracted) {
+            DispatchQueue.main.async { self.onDebug?(snapshot) }
+        }
+
+        guard let features = extracted?.features else {
             DispatchQueue.main.async { self.onGaze?(nil, false, true) }
             return
         }
@@ -509,7 +544,22 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
     }
 
+    private struct Extraction {
+        let features: [Double]
+        let leftPupil: CGPoint
+        let rightPupil: CGPoint
+        let leftCrop: CGRect?
+        let rightCrop: CGRect?
+        let leftPatch: [Double]
+        let rightPatch: [Double]
+        let openness: Double
+    }
+
     static func features(_ face: VNFaceObservation, pixel: CVPixelBuffer) -> [Double]? {
+        extract(face, pixel: pixel)?.features
+    }
+
+    private static func extract(_ face: VNFaceObservation, pixel: CVPixelBuffer) -> Extraction? {
         guard let landmarks = face.landmarks,
               let leftEye = landmarks.leftEye,
               let rightEye = landmarks.rightEye else { return nil }
@@ -567,7 +617,66 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             f[GazeFeatures.patchOffset + i] = leftPatch[i]
             f[GazeFeatures.patchOffset + GazeFeatures.patchCount + i] = rightPatch[i]
         }
-        return f
+
+        let lp = CGPoint(x: leftBox.minX + CGFloat(left.x) * leftBox.width,
+                         y: leftBox.minY + CGFloat(left.y) * leftBox.height)
+        let rp = CGPoint(x: rightBox.minX + CGFloat(right.x) * rightBox.width,
+                         y: rightBox.minY + CGFloat(right.y) * rightBox.height)
+
+        return Extraction(
+            features: f,
+            leftPupil: lp,
+            rightPupil: rp,
+            leftCrop: patchRect(leftPoints),
+            rightCrop: patchRect(rightPoints),
+            leftPatch: leftPatch,
+            rightPatch: rightPatch,
+            openness: openness
+        )
+    }
+
+    private static func debugSnapshot(face: VNFaceObservation?,
+                                      pixel: CVPixelBuffer,
+                                      extracted: Extraction?) -> GazeDebugFrame? {
+        var cgImage: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &cgImage)
+        guard let cgImage else { return nil }
+
+        let size = CGSize(width: CVPixelBufferGetWidth(pixel),
+                          height: CVPixelBufferGetHeight(pixel))
+        let landmarks = face?.landmarks
+        let leftEye = landmarks?.leftEye?.pointsInImage(imageSize: size) ?? []
+        let rightEye = landmarks?.rightEye?.pointsInImage(imageSize: size) ?? []
+
+        return GazeDebugFrame(
+            image: cgImage,
+            size: size,
+            faceBox: face?.boundingBox,
+            faceContour: landmarks?.faceContour?.pointsInImage(imageSize: size) ?? [],
+            nose: landmarks?.nose?.pointsInImage(imageSize: size) ?? [],
+            noseCrest: landmarks?.noseCrest?.pointsInImage(imageSize: size) ?? [],
+            leftEye: leftEye,
+            rightEye: rightEye,
+            leftCrop: extracted?.leftCrop ?? patchRect(leftEye),
+            rightCrop: extracted?.rightCrop ?? patchRect(rightEye),
+            leftPupil: extracted?.leftPupil,
+            rightPupil: extracted?.rightPupil,
+            leftPatch: extracted?.leftPatch,
+            rightPatch: extracted?.rightPatch,
+            yaw: face?.yaw?.doubleValue ?? 0,
+            pitch: face?.pitch?.doubleValue ?? 0,
+            roll: face?.roll?.doubleValue ?? 0,
+            openness: extracted?.openness ?? 0
+        )
+    }
+
+    private static func patchRect(_ points: [CGPoint]) -> CGRect? {
+        guard let box = bounds(points) else { return nil }
+        let width = box.width * 1.18
+        let height = box.height * 1.35
+        guard width >= 5, height >= 3 else { return nil }
+        return CGRect(x: box.midX - width / 2, y: box.midY - height / 2,
+                      width: width, height: height)
     }
 
     /// A 12×6 greyscale picture of one eye, contrast-normalised.

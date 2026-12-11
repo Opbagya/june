@@ -53,6 +53,8 @@ final class CalibrationCanvas: NSView {
     var provisional = false
     var progress: Double = 0
     var trail: [CGPoint] = []
+    var debugFrame: GazeDebugFrame?
+    var showDebugPreview = GazeDebugFrame.enabled
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -67,6 +69,7 @@ final class CalibrationCanvas: NSView {
         provisional = false
         progress = 0
         trail.removeAll()
+        debugFrame = nil
         needsDisplay = true
     }
 
@@ -80,6 +83,7 @@ final class CalibrationCanvas: NSView {
         bounds.fill()
 
         drawGuidePath()
+        drawDebugPreview()
         drawTrail()
         drawGaze()
         drawGuideDot()
@@ -155,6 +159,172 @@ final class CalibrationCanvas: NSView {
         NSBezierPath(ovalIn: NSRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10)).fill()
     }
 
+    /// Build-time live camera & landmark view (press P to toggle).
+    private func drawDebugPreview() {
+        guard showDebugPreview, let frame = debugFrame,
+              frame.size.width > 0, frame.size.height > 0 else { return }
+
+        let cardW: CGFloat = 264
+        let videoH = cardW * (frame.size.height / frame.size.width)
+        let footerH: CGFloat = 46
+        let cardRect = NSRect(x: bounds.width - cardW - 20,
+                              y: bounds.height - (videoH + footerH) - 38,
+                              width: cardW,
+                              height: videoH + footerH)
+        let videoRect = NSRect(x: cardRect.minX, y: cardRect.minY,
+                               width: cardW, height: videoH)
+
+        // Card backdrop
+        NSColor(calibratedWhite: 0.10, alpha: 0.96).setFill()
+        let bg = NSBezierPath(roundedRect: cardRect, xRadius: 8, yRadius: 8)
+        bg.fill()
+
+        // Mirrored camera frame inside videoRect
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.saveGState()
+            let clip = NSBezierPath(roundedRect: videoRect, xRadius: 8, yRadius: 8)
+            clip.addClip()
+            ctx.translateBy(x: videoRect.maxX, y: videoRect.maxY)
+            ctx.scaleBy(x: -1, y: -1)
+            ctx.draw(frame.image, in: CGRect(origin: .zero, size: videoRect.size))
+            ctx.restoreGState()
+        }
+
+        // Convert Vision pixel coords (bottom-left origin) -> mirrored videoRect (top-left origin)
+        func mapPoint(_ p: CGPoint) -> CGPoint {
+            let x = videoRect.minX + (1.0 - p.x / frame.size.width) * videoRect.width
+            let y = videoRect.minY + (1.0 - p.y / frame.size.height) * videoRect.height
+            return CGPoint(x: x, y: y)
+        }
+
+        func mapRect(_ r: CGRect) -> NSRect {
+            let p1 = mapPoint(CGPoint(x: r.minX, y: r.minY))
+            let p2 = mapPoint(CGPoint(x: r.maxX, y: r.maxY))
+            return NSRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y),
+                          width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
+        }
+
+        func strokePoints(_ pts: [CGPoint], color: NSColor, width: CGFloat, closed: Bool) {
+            guard pts.count > 1 else { return }
+            let path = NSBezierPath()
+            path.lineWidth = width
+            path.lineJoinStyle = .round
+            for (i, pt) in pts.enumerated() {
+                let m = mapPoint(pt)
+                if i == 0 { path.move(to: m) } else { path.line(to: m) }
+            }
+            if closed { path.close() }
+            color.setStroke()
+            path.stroke()
+        }
+
+        // Face bounding box (normalised -> pixel)
+        if let fb = frame.faceBox {
+            let pix = CGRect(x: fb.minX * frame.size.width,
+                             y: fb.minY * frame.size.height,
+                             width: fb.width * frame.size.width,
+                             height: fb.height * frame.size.height)
+            let rectPath = NSBezierPath(rect: mapRect(pix))
+            rectPath.lineWidth = 1
+            NSColor.white.withAlphaComponent(0.35).setStroke()
+            rectPath.stroke()
+        }
+
+        // Face outline & nose
+        strokePoints(frame.faceContour, color: NSColor.white.withAlphaComponent(0.45), width: 1, closed: false)
+        strokePoints(frame.nose, color: NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.25, alpha: 0.92), width: 1.3, closed: true)
+        strokePoints(frame.noseCrest, color: NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.25, alpha: 0.92), width: 1.3, closed: false)
+
+        // 12×6 eye crop rectangles
+        if let lc = frame.leftCrop {
+            let p = NSBezierPath(rect: mapRect(lc))
+            p.lineWidth = 1
+            NSColor(calibratedRed: 0.35, green: 0.78, blue: 0.98, alpha: 0.85).setStroke()
+            p.stroke()
+        }
+        if let rc = frame.rightCrop {
+            let p = NSBezierPath(rect: mapRect(rc))
+            p.lineWidth = 1
+            NSColor(calibratedRed: 0.35, green: 0.78, blue: 0.98, alpha: 0.85).setStroke()
+            p.stroke()
+        }
+
+        // Eye contours
+        let eyeColor = NSColor(calibratedRed: 0.30, green: 0.88, blue: 0.52, alpha: 0.95)
+        strokePoints(frame.leftEye, color: eyeColor, width: 1.2, closed: true)
+        strokePoints(frame.rightEye, color: eyeColor, width: 1.2, closed: true)
+
+        // Pupil dots + crosshairs
+        for pupil in [frame.leftPupil, frame.rightPupil].compactMap({ $0 }) {
+            let m = mapPoint(pupil)
+            let cross = NSBezierPath()
+            cross.lineWidth = 1
+            cross.move(to: NSPoint(x: m.x - 6, y: m.y))
+            cross.line(to: NSPoint(x: m.x + 6, y: m.y))
+            cross.move(to: NSPoint(x: m.x, y: m.y - 6))
+            cross.line(to: NSPoint(x: m.x, y: m.y + 6))
+            NSColor.white.withAlphaComponent(0.85).setStroke()
+            cross.stroke()
+
+            NSColor(calibratedRed: 0.95, green: 0.36, blue: 0.28, alpha: 1).setFill()
+            NSBezierPath(ovalIn: NSRect(x: m.x - 2.5, y: m.y - 2.5, width: 5, height: 5)).fill()
+        }
+
+        // Bottom strip: zoomed 12×6 eye patches + pose readout (mirror order: right eye on left)
+        let stripY = videoRect.maxY + 8
+        drawMiniPatch(frame.rightPatch, at: NSPoint(x: cardRect.minX + 8, y: stripY), label: "R")
+        drawMiniPatch(frame.leftPatch, at: NSPoint(x: cardRect.minX + 68, y: stripY), label: "L")
+
+        let deg = 180.0 / Double.pi
+        let info = String(format: "y %+.0f° p %+.0f° r %+.0f°\nopen %.2f · P hide",
+                          frame.yaw * deg, frame.pitch * deg, frame.roll * deg, frame.openness)
+        let infoAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.75)
+        ]
+        (info as NSString).draw(at: NSPoint(x: cardRect.minX + 128, y: stripY + 2),
+                                withAttributes: infoAttrs)
+
+        // Outer border
+        NSColor.black.withAlphaComponent(0.22).setStroke()
+        bg.lineWidth = 1
+        bg.stroke()
+    }
+
+    private func drawMiniPatch(_ patch: [Double]?, at origin: NSPoint, label: String) {
+        let cellW: CGFloat = 4.2
+        let cellH: CGFloat = 4.2
+        let cols = GazeFeatures.patchWidth
+        let rows = GazeFeatures.patchHeight
+        let box = NSRect(x: origin.x, y: origin.y,
+                         width: CGFloat(cols) * cellW, height: CGFloat(rows) * cellH)
+
+        NSColor(calibratedWhite: 0.20, alpha: 1).setFill()
+        box.fill()
+
+        if let patch, patch.count == cols * rows {
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let v = patch[r * cols + (cols - 1 - c)] // mirrored horizontally
+                    let g = CGFloat(min(1, max(0, (v + 2.0) / 4.0)))
+                    NSColor(calibratedWhite: g, alpha: 1).setFill()
+                    NSRect(x: origin.x + CGFloat(c) * cellW,
+                           y: origin.y + CGFloat(r) * cellH,
+                           width: cellW + 0.3, height: cellH + 0.3).fill()
+                }
+            }
+        }
+
+        NSColor.white.withAlphaComponent(0.25).setStroke()
+        NSBezierPath(rect: box).stroke()
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 8.5, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.65)
+        ]
+        (label as NSString).draw(at: NSPoint(x: origin.x + 2, y: origin.y + 1), withAttributes: attrs)
+    }
+
     private func drawChrome() {
         if let message {
             let paragraph = NSMutableParagraphStyle()
@@ -210,6 +380,7 @@ final class CalibrationCanvas: NSView {
 
 final class CalibrationWindow: NSWindow {
     var onEscape: (() -> Void)?
+    var onTogglePreview: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -217,6 +388,10 @@ final class CalibrationWindow: NSWindow {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
             onEscape?()
+            return
+        }
+        if event.charactersIgnoringModifiers?.lowercased() == "p" {
+            onTogglePreview?()
             return
         }
         super.keyDown(with: event)
@@ -261,6 +436,11 @@ final class CalibrationController {
         window.isReleasedWhenClosed = false
         window.contentView = canvas
         window.onEscape = { [weak self] in self?.cancel() }
+        window.onTogglePreview = { [weak self] in
+            guard let self else { return }
+            self.canvas.showDebugPreview.toggle()
+            self.canvas.needsDisplay = true
+        }
     }
 
     func present(parent: NSWindow?,
@@ -315,6 +495,12 @@ final class CalibrationController {
             self.canvas.stats = String(
                 format: "camera %.0f/s  \u{00B7}  face %.0f/s  \u{00B7}  eyes %.0f/s  \u{00B7}  %d frames",
                 Double(total) * 2, Double(faces) * 2, Double(eyes) * 2, self.seenTotal)
+            self.canvas.needsDisplay = true
+        }
+
+        tracker.onDebug = { [weak self] snapshot in
+            guard let self else { return }
+            self.canvas.debugFrame = snapshot
             self.canvas.needsDisplay = true
         }
 
@@ -394,12 +580,14 @@ final class CalibrationController {
         tracker.onGaze = nil
         tracker.onFit = nil
         tracker.onCounters = nil
+        tracker.onDebug = nil
 
         lastFitError = result.rms
         let percent = Int((result.rms * 100).rounded())
 
         canvas.guide = nil
         canvas.note = nil
+        canvas.debugFrame = nil
         canvas.provisional = false
         canvas.progress = 1
         if result.ok {
@@ -434,6 +622,8 @@ final class CalibrationController {
         timer = nil
         tracker.stop()
         tracker.onGaze = nil
+        tracker.onDebug = nil
+        canvas.debugFrame = nil
         window.orderOut(nil)
         onCancel?()
         if let parent = parentWindow {

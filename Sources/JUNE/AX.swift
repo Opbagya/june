@@ -11,19 +11,22 @@ enum AX {
         return AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
     }
 
-    /// `AXIsProcessTrusted()` is documented to answer "is this process
-    /// trusted", but in practice it can keep returning the answer it saw at
-    /// launch. Ask the API a harmless question instead: an untrusted process
-    /// gets `.apiDisabled`, a trusted one gets an answer or `.noValue`.
-    /// Without this, flipping the switch in Settings can leave the row
-    /// saying "Open" until JUNE is relaunched.
+    /// `AXIsProcessTrusted()` can keep returning the answer it saw at launch.
+    /// Querying `systemWide` also false-positives when JUNE itself is the
+    /// frontmost app, because an app can always read its own focused element.
+    /// Ask another process (`Dock`) for its role instead: an untrusted process
+    /// gets `.apiDisabled` (`-25211`), a trusted one gets `.success` (`0`).
     static func isTrustedLive() -> Bool {
         if isTrusted() { return true }
-        let system = AXUIElementCreateSystemWide()
+        guard let dock = NSRunningApplication
+            .runningApplications(withBundleIdentifier: "com.apple.dock")
+            .first else {
+            return false
+        }
+        let app = AXUIElementCreateApplication(dock.processIdentifier)
         var value: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(
-            system, kAXFocusedUIElementAttribute as CFString, &value)
-        return error != .apiDisabled
+        let error = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &value)
+        return error == .success
     }
 
     // MARK: - Attribute plumbing

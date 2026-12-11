@@ -43,6 +43,11 @@ final class GazeDemoDelegate: NSObject, NSApplicationDelegate {
             self?.tracker.stop()
             NSApp.terminate(nil)
         }
+        window.onTogglePreview = { [weak self] in
+            guard let self else { return }
+            self.canvas.showDebugPreview.toggle()
+            self.canvas.needsDisplay = true
+        }
 
         canvas.reset()
         canvas.message = GazeModelStore.exists
@@ -67,6 +72,11 @@ final class GazeDemoDelegate: NSObject, NSApplicationDelegate {
             self?.canvas.stats = String(
                 format: "camera %.0f/s  \u{00B7}  face %.0f/s  \u{00B7}  eyes %.0f/s",
                 Double(total) * 2, Double(faces) * 2, Double(eyes) * 2)
+            self?.canvas.needsDisplay = true
+        }
+
+        tracker.onDebug = { [weak self] snapshot in
+            self?.canvas.debugFrame = snapshot
             self?.canvas.needsDisplay = true
         }
 
