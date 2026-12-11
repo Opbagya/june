@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.13 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.14 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1406,11 +1406,14 @@
     <li><strong>Camera micro-shake (<span class="k">CameraShakeDetector</span>):</strong> runs at full <strong>30 fps</strong> before the 18 fps face-landmark throttle. Supports both built-in Vision <span class="k">VNTranslationalImageRegistrationRequest</span> on a reusable 320×180 copy (230 KB RAM, ~0.8 ms warm — <strong>default</strong>, <span class="k">vision</span>) and a ~40-line corner-patch SAD shift check (<span class="k">JUNE_SHAKE_METHOD=corner</span>) for head-to-head comparison.</li>
     <li><strong>Gaze target press (<span class="k">AX.touchAt</span>):</strong> when both signals coincide, JUNE probes Accessibility at <span class="k">session.lastGaze</span> (with a ±16 px snap ring), presses interactive items (Dock apps, buttons, links, tabs), and announces e.g. <em>Touched · Brave Browser</em>. Toggleable anytime from the menu bar (<em>Lid Tap Touch</em>, ⌘T).</li>
   </ul>
+  <h3>15.19 · Fixing silent zero-frame camera stall on M1 Air (720p vs 1080p)</h3>
+  <p><strong>The bug:</strong> calling <span class="k">session.canSetSessionPreset(.hd1920x1080)</span> <em>before</em> attaching the camera input returned <span class="k">true</span>, even though the M1 MacBook Air FaceTime HD hardware sensor only supports <strong>1280×720</strong> and 640×480. Setting <span class="k">sessionPreset = .hd1920x1080</span> then made <span class="k">canAddInput(input)</span> silently return <span class="k">false</span>, leaving the session running with zero frames and leaving calibration stuck on <em>Finding your eyes</em>.</p>
+  <p><strong>Now:</strong> attach the camera input and output first, then pick the highest preset the actual attached device supports (<span class="k">1080p</span> where hardware supports it, <span class="k">720p</span> on M1 MacBook Air), and run <span class="k">startRunning()</span> on the capture queue.</p>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.13 · 12 Dec 2026<br>
-  v0.2–v0.12 covered voice-first control, HUD unslopping, SpeechAnalyzer, 1080p circular eye-extent calibration, and live desktop gaze · <b>v0.13 adds combined camera-shake + mic-thump + gaze lid-tap touch (Vision registration &amp; corner-patch modes)</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.14 · 12 Dec 2026<br>
+  v0.2–v0.13 covered voice-first control, HUD unslopping, SpeechAnalyzer, circular eye-extent calibration, live desktop gaze, and lid-tap touch · <b>v0.14 fixes the zero-frame camera stall by attaching input before checking 1080p/720p presets</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

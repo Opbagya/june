@@ -448,39 +448,59 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
 
         session.beginConfiguration()
-        // 1080p gives ~42×14 px per eye (2.25× more pixels than 720p) so small
-        // upward/lateral eye movements resolve cleanly. Override with
-        // JUNE_GAZE_PRESET=720 or medium.
+        // Add the camera input BEFORE checking `canSetSessionPreset`: before an
+        // input is attached, `canSetSessionPreset(.hd1920x1080)` returns true
+        // even on a 720p hardware camera (like M1 Air), which then makes
+        // `canAddInput` fail silently and delivers zero frames.
+        if session.inputs.isEmpty {
+            guard session.canAddInput(input) else {
+                session.commitConfiguration()
+                onStatus?("Could not attach camera input")
+                return false
+            }
+            session.addInput(input)
+        }
+
         let requested = ProcessInfo.processInfo.environment["JUNE_GAZE_PRESET"]
-        if requested == "medium" {
+        if requested == "medium", session.canSetSessionPreset(.medium) {
             session.sessionPreset = .medium
-        } else if requested == "720" {
+        } else if requested == "720", session.canSetSessionPreset(.hd1280x720) {
             session.sessionPreset = .hd1280x720
         } else if session.canSetSessionPreset(.hd1920x1080) {
             session.sessionPreset = .hd1920x1080
-        } else {
+        } else if session.canSetSessionPreset(.hd1280x720) {
             session.sessionPreset = .hd1280x720
         }
-        if session.canAddInput(input) { session.addInput(input) }
 
-        let output = AVCaptureVideoDataOutput()
-        output.alwaysDiscardsLateVideoFrames = true
-        output.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
-        ]
-        output.setSampleBufferDelegate(self, queue: queue)
-        if session.canAddOutput(output) { session.addOutput(output) }
+        if session.outputs.isEmpty {
+            let output = AVCaptureVideoDataOutput()
+            output.alwaysDiscardsLateVideoFrames = true
+            output.videoSettings = [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+            ]
+            output.setSampleBufferDelegate(self, queue: queue)
+            guard session.canAddOutput(output) else {
+                session.commitConfiguration()
+                onStatus?("Could not attach camera output")
+                return false
+            }
+            session.addOutput(output)
+        }
 
         session.commitConfiguration()
-        session.startRunning()
+        queue.async { [weak self] in
+            self?.session.startRunning()
+        }
         running = true
         return true
     }
 
     func stop() {
         guard running else { return }
-        session.stopRunning()
         running = false
+        queue.async { [weak self] in
+            self?.session.stopRunning()
+        }
     }
 
     // MARK: Calibration
