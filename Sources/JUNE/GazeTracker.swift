@@ -397,7 +397,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var model: GazeModel?
     private var fitted = false
     private var samples: [GazeSample] = []
+    private var rollSamples: [GazeSample] = []
     private var collecting = false
+    private var rollingEnvelope = false
     private var streaming = false
     private var centerAnchor: (Double, Double)?
     private var liveExtent: GazeExtent?
@@ -512,7 +514,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     func beginCollecting() {
         queue.async {
             self.samples.removeAll(keepingCapacity: true)
+            self.rollSamples.removeAll(keepingCapacity: true)
             self.collecting = true
+            self.rollingEnvelope = false
             self.streaming = false
             self.centerAnchor = nil
             self.liveExtent = nil
@@ -522,6 +526,34 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.fitted = false
             self.smoothed = nil
             self.recent.removeAll()
+        }
+    }
+
+    func lockCenterFromRecent() {
+        queue.async {
+            let slice = self.recentFeatures.suffix(8)
+            guard !slice.isEmpty else { return }
+            let mx = slice.map { $0[1] }.reduce(0, +) / Double(slice.count)
+            let my = slice.map { $0[2] }.reduce(0, +) / Double(slice.count)
+            self.centerAnchor = (mx, my)
+        }
+    }
+
+    func setRollingEnvelope(_ enabled: Bool) {
+        queue.async {
+            self.rollingEnvelope = enabled
+            if enabled {
+                self.rollSamples.removeAll(keepingCapacity: true)
+            } else if !self.rollSamples.isEmpty {
+                var ext = GazeExtent.estimate(from: self.rollSamples, center: self.centerAnchor)
+                // Deep eye-socket roll slightly exceeds normal screen-edge gaze;
+                // pull the envelope 15% inward so Test 2's gaze check reaches edges cleanly.
+                ext.minX = ext.centerX - (ext.centerX - ext.minX) * 0.85
+                ext.maxX = ext.centerX + (ext.maxX - ext.centerX) * 0.85
+                ext.minY = ext.centerY - (ext.centerY - ext.minY) * 0.85
+                ext.maxY = ext.centerY + (ext.maxY - ext.centerY) * 0.85
+                self.liveExtent = ext
+            }
         }
     }
 
@@ -661,9 +693,13 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         recentFeatures.append(features)
         if recentFeatures.count > 8 { recentFeatures.removeFirst(recentFeatures.count - 8) }
 
+        if rollingEnvelope {
+            rollSamples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
+        }
+
         if streaming {
             samples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
-            if samples.count >= 60, samples.count % 30 == 0 {
+            if samples.count >= GazeFeatures.minimumSamples, samples.count % 30 == 0 {
                 maybeProvisionalFit()
             }
         }

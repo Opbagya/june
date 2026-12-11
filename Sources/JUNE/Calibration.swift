@@ -1,8 +1,9 @@
 import AppKit
 
-/// Two automatic calibration tests (no Enter required):
-///   Test 1 of 2: brief Center settle + 10-second 360° outer ring (measures full eye extent)
-///   Test 2 of 2: 9 compass circles with automatic 1.15s dwell per circle
+/// Three-test calibration:
+///   Test 1 of 3: Center settle + slow 360° deep eye-socket revolution (near screen edge)
+///   Test 2 of 3: 9 compass circles — each circle turns green ONLY when your gaze reaches it
+///   Test 3 of 3: Slow corner-to-corner perimeter rectangle trace (almost touching edges)
 enum CalibrationPath {
     struct Target {
         let name: String
@@ -11,34 +12,58 @@ enum CalibrationPath {
 
     static let center = Target(name: "Center", point: CGPoint(x: 0.50, y: 0.50))
 
-    /// 9 compass targets used in Test 2 (edges + corners + final center anchor).
+    /// 9 compass targets for Test 2.
     static let targets: [Target] = [
-        Target(name: "Top Center · North",        point: CGPoint(x: 0.50, y: 0.05)),
-        Target(name: "Top Right · North-East",    point: CGPoint(x: 0.95, y: 0.05)),
-        Target(name: "Right · East",              point: CGPoint(x: 0.95, y: 0.50)),
-        Target(name: "Bottom Right · South-East", point: CGPoint(x: 0.95, y: 0.95)),
-        Target(name: "Bottom Center · South",     point: CGPoint(x: 0.50, y: 0.95)),
-        Target(name: "Bottom Left · South-West",  point: CGPoint(x: 0.05, y: 0.95)),
-        Target(name: "Left · West",               point: CGPoint(x: 0.05, y: 0.50)),
-        Target(name: "Top Left · North-West",     point: CGPoint(x: 0.05, y: 0.05)),
+        Target(name: "Top Center · North",        point: CGPoint(x: 0.50, y: 0.04)),
+        Target(name: "Top Right · North-East",    point: CGPoint(x: 0.96, y: 0.04)),
+        Target(name: "Right · East",              point: CGPoint(x: 0.96, y: 0.50)),
+        Target(name: "Bottom Right · South-East", point: CGPoint(x: 0.96, y: 0.96)),
+        Target(name: "Bottom Center · South",     point: CGPoint(x: 0.50, y: 0.96)),
+        Target(name: "Bottom Left · South-West",  point: CGPoint(x: 0.04, y: 0.96)),
+        Target(name: "Left · West",               point: CGPoint(x: 0.04, y: 0.50)),
+        Target(name: "Top Left · North-West",     point: CGPoint(x: 0.04, y: 0.04)),
         Target(name: "Center",                    point: CGPoint(x: 0.50, y: 0.50))
     ]
 
-    static let cardinals: [Target] = [
-        targets[0], targets[2], targets[4], targets[6]
-    ]
-
-    /// Smooth superellipse loop around the outer 5% edge of the screen,
-    /// starting at Top Center (North) and sweeping clockwise through all edges & corners.
+    /// Large outer ring almost touching the screen edges (Test 1 deep eye roll).
     static func ringPoint(atProgress p: Double) -> CGPoint {
         let clamped = min(1, max(0, p))
         let angle = -Double.pi / 2 + clamped * 2 * Double.pi
         let c = cos(angle)
         let s = sin(angle)
-        let exp = 0.68
+        let exp = 0.66
         let ux = (c >= 0 ? 1.0 : -1.0) * pow(abs(c), exp)
         let uy = (s >= 0 ? 1.0 : -1.0) * pow(abs(s), exp)
-        return CGPoint(x: 0.50 + 0.45 * ux, y: 0.50 + 0.45 * uy)
+        return CGPoint(x: 0.50 + 0.475 * ux, y: 0.50 + 0.475 * uy)
+    }
+
+    /// Corner-to-corner perimeter rectangle almost touching screen borders (Test 3).
+    /// Four corners, brief pause at each corner, slow steady glide along each side.
+    static func rectanglePoint(at elapsed: TimeInterval, duration: TimeInterval) -> CGPoint {
+        let m: CGFloat = 0.03
+        let corners = [
+            CGPoint(x: m, y: m),
+            CGPoint(x: 1 - m, y: m),
+            CGPoint(x: 1 - m, y: 1 - m),
+            CGPoint(x: m, y: 1 - m)
+        ]
+        let pause: TimeInterval = 0.35
+        let sideDuration = max(0.2, (duration - pause * 4) / 4.0)
+        var t = max(0, min(duration, elapsed))
+
+        for i in 0..<4 {
+            let from = corners[i]
+            let to = corners[(i + 1) % 4]
+            if t <= pause { return from }
+            t -= pause
+            if t <= sideDuration {
+                let u = CGFloat(t / sideDuration)
+                return CGPoint(x: from.x + (to.x - from.x) * u,
+                               y: from.y + (to.y - from.y) * u)
+            }
+            t -= sideDuration
+        }
+        return corners[0]
     }
 }
 
@@ -46,10 +71,12 @@ final class CalibrationCanvas: NSView {
 
     var showRing = false
     var showTargets = false
+    var showRectangle = false
     var targets: [CalibrationPath.Target] = CalibrationPath.targets
     var activeIndex: Int?
     var completedCount = 0
     var dwellFraction: Double = 0
+    var targetReached = false
 
     var guide: CGPoint?
     var gaze: CGPoint?
@@ -71,10 +98,12 @@ final class CalibrationCanvas: NSView {
     func reset() {
         showRing = false
         showTargets = false
+        showRectangle = false
         targets = CalibrationPath.targets
         activeIndex = nil
         completedCount = 0
         dwellFraction = 0
+        targetReached = false
         guide = nil
         gaze = nil
         faceFound = true
@@ -100,6 +129,7 @@ final class CalibrationCanvas: NSView {
         bounds.fill()
 
         drawPerimeterRing()
+        drawRectangleTrack()
         drawCompassTargets()
         drawDebugPreview()
         drawTrail()
@@ -113,16 +143,37 @@ final class CalibrationCanvas: NSView {
     }
 
     private func drawPerimeterRing() {
+        guard showRing else { return }
         let path = NSBezierPath()
-        path.lineWidth = showRing ? 1.5 : 1.0
+        path.lineWidth = 1.5
         let steps = 180
         for i in 0...steps {
             let p = place(CalibrationPath.ringPoint(atProgress: Double(i) / Double(steps)))
             if i == 0 { path.move(to: p) } else { path.line(to: p) }
         }
         path.close()
-        (showRing ? NSColor(calibratedWhite: 0.80, alpha: 1) : NSColor(calibratedWhite: 0.94, alpha: 1)).setStroke()
+        NSColor(calibratedWhite: 0.80, alpha: 1).setStroke()
         path.stroke()
+    }
+
+    private func drawRectangleTrack() {
+        guard showRectangle else { return }
+        let m: CGFloat = 0.03
+        let tl = place(CGPoint(x: m, y: m))
+        let br = place(CGPoint(x: 1 - m, y: 1 - m))
+        let rect = NSRect(x: tl.x, y: tl.y, width: br.x - tl.x, height: br.y - tl.y)
+        let path = NSBezierPath(rect: rect)
+        path.lineWidth = 1.5
+        NSColor(calibratedWhite: 0.78, alpha: 1).setStroke()
+        path.stroke()
+
+        // Corner markers so corners are unmistakable.
+        for corner in [CGPoint(x: m, y: m), CGPoint(x: 1 - m, y: m),
+                       CGPoint(x: 1 - m, y: 1 - m), CGPoint(x: m, y: 1 - m)] {
+            let c = place(corner)
+            NSColor(calibratedWhite: 0.78, alpha: 1).setFill()
+            NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
+        }
     }
 
     private func drawCompassTargets() {
@@ -133,13 +184,15 @@ final class CalibrationCanvas: NSView {
             let c = place(t.point)
             let isDone = idx < completedCount
             let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 14, y: c.y - 14, width: 28, height: 28))
-            ring.lineWidth = 1
-            (isDone ? accent.withAlphaComponent(0.35) : NSColor(calibratedWhite: 0.88, alpha: 1)).setStroke()
+            ring.lineWidth = isDone ? 1.5 : 1
+            (isDone ? accent.withAlphaComponent(0.65) : NSColor(calibratedWhite: 0.88, alpha: 1)).setStroke()
             ring.stroke()
 
             if isDone {
-                accent.withAlphaComponent(0.55).setFill()
-                NSBezierPath(ovalIn: NSRect(x: c.x - 3, y: c.y - 3, width: 6, height: 6)).fill()
+                accent.withAlphaComponent(0.18).setFill()
+                ring.fill()
+                accent.setFill()
+                NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
             }
         }
     }
@@ -191,19 +244,20 @@ final class CalibrationCanvas: NSView {
         let center = place(p)
         let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
 
-        let r: CGFloat = 18
+        let r: CGFloat = targetReached ? 21 : 18
         let outer = NSBezierPath(ovalIn: NSRect(x: center.x - r, y: center.y - r,
                                                 width: r * 2, height: r * 2))
-        outer.lineWidth = 1.2
-        NSColor(calibratedWhite: 0.78, alpha: 1).setStroke()
+        outer.lineWidth = targetReached ? 2.5 : 1.2
+        (targetReached ? accent : NSColor(calibratedWhite: 0.76, alpha: 1)).setStroke()
         outer.stroke()
 
-        // Smooth dwell progress arc around the target circle (clockwise from top).
-        if dwellFraction > 0.01 {
+        if targetReached {
+            accent.withAlphaComponent(0.20).setFill()
+            outer.fill()
+        } else if dwellFraction > 0.01 {
             let arc = NSBezierPath()
             arc.lineWidth = 2.6
             arc.lineCapStyle = .round
-            // Note: in a flipped view, angles go clockwise from -90 deg (top).
             let startDeg: CGFloat = -90
             let endDeg = startDeg + CGFloat(min(1, dwellFraction)) * 360
             arc.appendArc(withCenter: center, radius: r, startAngle: startDeg, endAngle: endDeg, clockwise: false)
@@ -211,12 +265,12 @@ final class CalibrationCanvas: NSView {
             arc.stroke()
         }
 
-        (dwellFraction > 0.01 ? accent : NSColor(calibratedWhite: 0.10, alpha: 1)).setFill()
+        (targetReached || dwellFraction > 0.01 ? accent : NSColor(calibratedWhite: 0.10, alpha: 1)).setFill()
         NSBezierPath(ovalIn: NSRect(x: center.x - 4.5, y: center.y - 4.5, width: 9, height: 9)).fill()
     }
 
     /// Build-time live camera & landmark view (press P to toggle), tucked into
-    /// the empty lower-left quadrant away from the perimeter ring & targets.
+    /// the empty lower-left quadrant away from outer edges & center.
     private func drawDebugPreview() {
         guard showDebugPreview, let frame = debugFrame,
               frame.size.width > 0, frame.size.height > 0 else { return }
@@ -438,6 +492,7 @@ final class CalibrationCanvas: NSView {
 final class CalibrationWindow: NSWindow {
     var onEscape: (() -> Void)?
     var onTogglePreview: (() -> Void)?
+    var onConfirm: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -445,6 +500,10 @@ final class CalibrationWindow: NSWindow {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
             onEscape?()
+            return
+        }
+        if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49 {
+            onConfirm?()
             return
         }
         if event.charactersIgnoringModifiers?.lowercased() == "p" {
@@ -460,8 +519,9 @@ final class CalibrationController {
     private enum Stage {
         case waitingForEyes
         case centerSettle
-        case perimeterSweep
-        case compassDwell(Int)
+        case eyeRoll
+        case compassReach(Int)
+        case rectangleTrace
     }
 
     private let window: CalibrationWindow
@@ -471,13 +531,16 @@ final class CalibrationController {
     private var stage: Stage = .waitingForEyes
     private var timer: Timer?
     private var stageStartedAt = Date()
+    private var lastTickAt = Date()
 
     private let centerDuration: TimeInterval = 1.6
-    private let sweepDuration: TimeInterval = 10.0
-    private let dwellMoveDelay: TimeInterval = 0.35
-    private let dwellDuration: TimeInterval = 1.15
+    private let rollDuration: TimeInterval = 10.0
+    private let reachHoldRequired: TimeInterval = 0.55
+    private let rectangleDuration: TimeInterval = 16.0
+
     private var centerLocked = false
-    private var dwellLocked = false
+    private var reachHold: TimeInterval = 0
+    private var confirmingCircle = false
 
     private var finished = false
     private var onFinish: ((Int, Double) -> Void)?
@@ -502,6 +565,7 @@ final class CalibrationController {
         window.isReleasedWhenClosed = false
         window.contentView = canvas
         window.onEscape = { [weak self] in self?.cancel() }
+        window.onConfirm = { [weak self] in self?.manualReachFallback() }
         window.onTogglePreview = { [weak self] in
             guard let self else { return }
             self.canvas.showDebugPreview.toggle()
@@ -535,8 +599,10 @@ final class CalibrationController {
 
         stage = .waitingForEyes
         stageStartedAt = Date()
+        lastTickAt = Date()
         centerLocked = false
-        dwellLocked = false
+        reachHold = 0
+        confirmingCircle = false
         finished = false
         eyesSeen = false
         seenTotal = 0
@@ -546,7 +612,7 @@ final class CalibrationController {
         canvas.frame = screen.frame
         canvas.reset()
         canvas.provisional = true
-        canvas.testLabel = "Test 1 of 2"
+        canvas.testLabel = "Test 1 of 3"
         canvas.guide = CalibrationPath.center.point
         canvas.message = "Look at the Center circle"
         canvas.submessage = "Finding your eyes \u{00B7} starts automatically"
@@ -591,17 +657,20 @@ final class CalibrationController {
 
     private func tick() {
         guard !finished else { return }
-        let elapsed = Date().timeIntervalSince(stageStartedAt)
+        let now = Date()
+        let dt = min(0.1, max(0, now.timeIntervalSince(lastTickAt)))
+        lastTickAt = now
+        let elapsed = now.timeIntervalSince(stageStartedAt)
 
         switch stage {
         case .waitingForEyes:
             if eyesSeen {
                 stage = .centerSettle
-                stageStartedAt = Date()
-                canvas.testLabel = "Test 1 of 2"
+                stageStartedAt = now
+                canvas.testLabel = "Test 1 of 3"
                 canvas.guide = CalibrationPath.center.point
                 canvas.message = "Look straight at the Center circle"
-                canvas.submessage = "Keep your head facing the screen \u{00B7} esc to cancel"
+                canvas.submessage = "Keep your head facing the screen \u{00B7} starts automatically"
                 canvas.note = nil
             } else {
                 canvas.note = elapsed > 4.5
@@ -612,76 +681,156 @@ final class CalibrationController {
         case .centerSettle:
             let p = min(1, elapsed / centerDuration)
             canvas.dwellFraction = p
-            canvas.progress = 0.04 * p
-            if elapsed >= centerDuration * 0.65, !centerLocked {
+            canvas.progress = 0.03 * p
+            if elapsed >= centerDuration * 0.70, !centerLocked {
                 centerLocked = true
-                tracker.setGuide(CalibrationPath.center.point)
-                tracker.captureTarget(CalibrationPath.center.point, isCenter: true) { _ in }
+                tracker.lockCenterFromRecent()
             }
             if elapsed >= centerDuration {
                 canvas.dwellFraction = 0
-                stage = .perimeterSweep
-                stageStartedAt = Date()
+                stage = .eyeRoll
+                stageStartedAt = now
                 canvas.showRing = true
-                canvas.testLabel = "Test 1 of 2"
-                canvas.message = "Rotate only your eyes slowly along the outer ring"
-                canvas.submessage = "Keep your head still \u{00B7} esc to cancel"
-                tracker.setStreaming(true)
+                canvas.testLabel = "Test 1 of 3"
+                canvas.message = "Slowly roll your eyes all the way around"
+                canvas.submessage = "Keep your head still \u{00B7} push your pupils deeply to every edge"
+                tracker.setRollingEnvelope(true)
             }
 
-        case .perimeterSweep:
-            let p = min(1, elapsed / sweepDuration)
+        case .eyeRoll:
+            let p = min(1, elapsed / rollDuration)
             let pt = CalibrationPath.ringPoint(atProgress: p)
             canvas.guide = pt
-            canvas.progress = 0.04 + 0.50 * p
+            canvas.progress = 0.03 + 0.30 * p
             tracker.setGuide(pt)
             if p >= 1.0 {
-                tracker.setStreaming(false)
+                tracker.setRollingEnvelope(false)
                 canvas.showRing = false
                 canvas.showTargets = true
                 enterCompassStep(0)
             }
 
-        case .compassDwell(let idx):
+        case .compassReach(let idx):
             let targets = CalibrationPath.targets
-            guard idx < targets.count else { finish(); return }
+            guard idx < targets.count else { startRectangleTest(); return }
+            guard !confirmingCircle else { break }
+
             let target = targets[idx]
-
-            let dwellFrac = max(0, min(1, (elapsed - dwellMoveDelay) / (dwellDuration - dwellMoveDelay)))
-            canvas.dwellFraction = dwellFrac
-            canvas.progress = 0.54 + 0.46 * ((Double(idx) + dwellFrac) / Double(targets.count))
-
-            if elapsed >= dwellDuration * 0.65, !dwellLocked {
-                dwellLocked = true
-                tracker.setGuide(target.point)
-                tracker.captureTarget(target.point) { _ in }
+            let reachedNow = isGazeInTargetZone(target.point, elapsed: elapsed)
+            if reachedNow {
+                reachHold = min(reachHoldRequired, reachHold + dt)
+                canvas.note = "Hold steady\u{2026}"
+            } else {
+                reachHold = max(0, reachHold - dt * 0.6)
+                canvas.note = elapsed > 4.5
+                    ? "Look directly at \(target.name) (or press Space to record)"
+                    : nil
             }
-            if elapsed >= dwellDuration {
-                if idx + 1 < targets.count {
-                    enterCompassStep(idx + 1)
-                } else {
-                    finish()
-                }
+
+            let frac = reachHold / reachHoldRequired
+            canvas.dwellFraction = frac
+            canvas.progress = 0.33 + 0.34 * ((Double(idx) + frac) / Double(targets.count))
+
+            if reachHold >= reachHoldRequired {
+                commitCompassTarget(idx)
+            }
+
+        case .rectangleTrace:
+            let p = min(1, elapsed / rectangleDuration)
+            let pt = CalibrationPath.rectanglePoint(at: elapsed, duration: rectangleDuration)
+            canvas.guide = pt
+            canvas.progress = 0.67 + 0.33 * p
+            tracker.setGuide(pt)
+            if p >= 1.0 {
+                tracker.setStreaming(false)
+                finish()
             }
         }
 
         canvas.needsDisplay = true
     }
 
+    private func isGazeInTargetZone(_ target: CGPoint, elapsed: TimeInterval) -> Bool {
+        guard canvas.faceFound, let gaze = canvas.gaze else { return false }
+        let dx = Double(gaze.x - target.x)
+        let dy = Double(gaze.y - target.y)
+        let dist = hypot(dx, dy)
+        let radius = elapsed > 4.0 ? 0.30 : 0.24
+        guard dist <= radius else { return false }
+
+        // Ensure gaze actually crossed onto the target's side of the screen
+        // so Center gaze never accidentally ticks off an edge circle.
+        if target.x > 0.75 && gaze.x < 0.58 { return false }
+        if target.x < 0.25 && gaze.x > 0.42 { return false }
+        if target.y > 0.75 && gaze.y < 0.58 { return false }
+        if target.y < 0.25 && gaze.y > 0.42 { return false }
+        return true
+    }
+
+    private func commitCompassTarget(_ idx: Int) {
+        let targets = CalibrationPath.targets
+        guard idx < targets.count, !confirmingCircle else { return }
+        confirmingCircle = true
+        canvas.targetReached = true
+        canvas.dwellFraction = 1
+        canvas.note = "Reached"
+        canvas.needsDisplay = true
+
+        let target = targets[idx]
+        tracker.captureTarget(target.point, isCenter: target.name == "Center") { [weak self] _ in
+            guard let self, !self.finished else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                guard let self, !self.finished else { return }
+                self.confirmingCircle = false
+                self.canvas.targetReached = false
+                if idx + 1 < targets.count {
+                    self.enterCompassStep(idx + 1)
+                } else {
+                    self.startRectangleTest()
+                }
+            }
+        }
+    }
+
+    private func manualReachFallback() {
+        guard !finished, case .compassReach(let idx) = stage, !confirmingCircle else { return }
+        commitCompassTarget(idx)
+    }
+
     private func enterCompassStep(_ idx: Int) {
         let targets = CalibrationPath.targets
         let target = targets[idx]
-        stage = .compassDwell(idx)
+        stage = .compassReach(idx)
         stageStartedAt = Date()
-        dwellLocked = false
+        reachHold = 0
+        confirmingCircle = false
+        canvas.targetReached = false
         canvas.activeIndex = idx
         canvas.completedCount = idx
         canvas.dwellFraction = 0
         canvas.guide = target.point
-        canvas.testLabel = "Test 2 of 2"
+        canvas.testLabel = "Test 2 of 3"
         canvas.message = "Look at \(target.name)"
-        canvas.submessage = "Circle \(idx + 1) of \(targets.count) \u{00B7} eyes only \u{00B7} esc to cancel"
+        canvas.submessage = "Circle \(idx + 1) of \(targets.count) \u{00B7} turns green when your gaze reaches it"
         canvas.note = nil
+    }
+
+    private func startRectangleTest() {
+        stage = .rectangleTrace
+        stageStartedAt = Date()
+        canvas.showTargets = false
+        canvas.activeIndex = nil
+        canvas.completedCount = CalibrationPath.targets.count
+        canvas.showRectangle = true
+        canvas.dwellFraction = 0
+        canvas.targetReached = false
+        canvas.testLabel = "Test 3 of 3"
+        canvas.message = "Follow the dot slowly along the rectangle"
+        canvas.submessage = "Corner to corner \u{00B7} keep your head still \u{00B7} esc to cancel"
+        canvas.note = nil
+        canvas.guide = CalibrationPath.rectanglePoint(at: 0, duration: rectangleDuration)
+        tracker.setGuide(canvas.guide ?? CGPoint(x: 0.03, y: 0.03))
+        tracker.setStreaming(true)
     }
 
     private func finish() {
@@ -701,9 +850,11 @@ final class CalibrationController {
 
         canvas.showRing = false
         canvas.showTargets = false
+        canvas.showRectangle = false
         canvas.activeIndex = nil
         canvas.completedCount = CalibrationPath.targets.count
         canvas.dwellFraction = 0
+        canvas.targetReached = false
         canvas.guide = nil
         canvas.note = nil
         canvas.debugFrame = nil
@@ -712,7 +863,7 @@ final class CalibrationController {
         canvas.testLabel = nil
         canvas.submessage = nil
         if result.ok {
-            canvas.message = "Calibrated \u{00B7} \(percent)% average error"
+            canvas.message = "Calibrated locally \u{00B7} \(percent)% average error"
         } else if result.frames < GazeFeatures.minimumSamples {
             canvas.message = "Not enough eye frames \u{2014} try again"
         } else {

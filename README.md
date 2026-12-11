@@ -82,10 +82,12 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 
 ## Calibration
 
-The eye-tracking setup is a full-screen white canvas with **two automatic tests** (no Enter key required):
+The eye-tracking setup is a full-screen white canvas with **three short tests**
+(all stored locally on your Mac, never uploaded):
 
-1. **Test 1 of 2 — 360° eye-extent ring** — a 1.6 s Center settle followed by a 10-second outer perimeter sweep. Keep your head still and trace the ring with only your eyes so JUNE measures your full physical travel.
-2. **Test 2 of 2 — 9 edge & corner circles** — each circle fills a 1.15 s progress arc automatically while you hold your gaze on it.
+1. **Test 1 of 3 — Deep eye roll** — 1.6 s Center settle followed by a 10-second outer ring near the screen edges. Keep your head still and slowly revolve your eyes all the way around so JUNE learns your eyes' full physical range.
+2. **Test 2 of 3 — Gaze-verified compass circles** — 9 edge, corner, and center circles. Each circle turns pine green only once your gaze actually reaches and holds on it.
+3. **Test 3 of 3 — Slow corner-to-corner rectangle** — follow a slow dot around all 4 edges of the screen (`margin = 3%`) to lock in every corner and edge.
 
 Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). It also listens for a light **lid/screen tap** by fusing a micro-shake in the camera (`VNTranslationalImageRegistrationRequest` by default, or `JUNE_SHAKE_METHOD=corner` for the 40-line corner-patch check) with a chassis thump in the microphone, pressing whatever Dock icon, button, or tab you are looking at.
 
