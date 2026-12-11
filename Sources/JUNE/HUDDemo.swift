@@ -54,10 +54,11 @@ final class GazeDemoDelegate: NSObject, NSApplicationDelegate {
         // The camera runs even without a model: the counter is the proof that
         // frames and eyes are arriving, which is a different question from
         // whether the mapping is any good.
-        tracker.onGaze = { [weak self] point, found in
+        tracker.onGaze = { [weak self] point, found, provisional in
             guard let self else { return }
             self.canvas.gaze = point
             self.canvas.faceFound = found
+            self.canvas.provisional = provisional
             if let point { self.canvas.addTrail(point) }
             self.canvas.needsDisplay = true
         }

@@ -175,7 +175,7 @@ final class CalibrationCanvas: NSView {
                 .draw(in: hintRect, withAttributes: subtitle)
         } else {
             let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}"
-                              : (gaze == nil ? "Eyes found \u{00B7} learning your range" : nil))
+                              : (provisional ? "Estimating \u{00B7} calibration in progress" : nil))
             if let hint {
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
@@ -289,11 +289,12 @@ final class CalibrationController {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        tracker.onGaze = { [weak self] point, found in
+        tracker.onGaze = { [weak self] point, found, provisional in
             guard let self else { return }
             if found { self.eyesSeenAt = Date() }
             self.canvas.gaze = point
             self.canvas.faceFound = found
+            self.canvas.provisional = provisional
             if let point { self.canvas.addTrail(point) }
             self.canvas.needsDisplay = true
         }

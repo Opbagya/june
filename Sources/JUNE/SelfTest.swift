@@ -192,6 +192,14 @@ enum SelfTest {
               GazeModel.fit(Array(samples.prefix(40))) == nil)
 
         gazePixels()
+
+        // The uncalibrated dot. Direction is the whole point: without this,
+        // the first seconds feel broken even though the numbers are fine.
+        let centre = GazeTracker.rough([1, 0.5, 0.5, 0.25, 0.25, 0.25, 0, 0.35])
+        let up = GazeTracker.rough([1, 0.5, 0.32, 0.25, 0.10, 0.16, 0, 0.35])
+        let right = GazeTracker.rough([1, 0.32, 0.5, 0.10, 0.25, 0.16, 0, 0.35])
+        check("rough dot: looking up moves it up", up.y < centre.y - 0.05)
+        check("rough dot: gaze right moves it right", right.x > centre.x + 0.05)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,

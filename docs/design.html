@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.4 <span class="sep">/</span> 11 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.5 <span class="sep">/</span> 11 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1312,13 +1312,15 @@
   <p><strong>Now:</strong> one conversion, at the feature step, <span class="k">my = 1 − pupilY</span>. A synthetic eye is drawn into a 200×100 buffer in the self-test and the pupil must come back high when the disc is high. If the row direction flips again, that check fails.</p>
 
   <h3>15.3 · When the live dot appears</h3>
-  <p><strong>Cancelled:</strong> showing a dot from the first frame via a crude fallback. It was a face-follower wearing the costume of a gaze dot.</p>
+  <p><strong>Cancelled:</strong> showing a dot from the first frame via a crude fallback built from <em>face</em> coordinates. It was a face-follower wearing the costume of a gaze dot.</p>
   <p><strong>Cancelled:</strong> waiting for 300 samples before the first provisional fit. At 18 fps that is 16.7 of an 18-second sweep — the dot arrived as the calibration ended. In practice the canvas showed only the guide dot, which read as "calibration did not work".</p>
-  <p><strong>Now:</strong> a provisional fit at 100 samples, refitted every 25, drawn as a <em>hollow ring</em>. The final fit draws a solid dot. Shape says which one you are looking at.</p>
+  <p><strong>Cancelled (v0.5):</strong> waiting for the first fit at all. Even at 100 samples the eye dot appeared more than five seconds into the sweep, which still reads as "the tracker starts late".</p>
+  <p><strong>Now:</strong> the dot is drawn on the <em>first frame</em> from a fixed prior over pupil-in-eye position, before any fitting. It is a hollow ring while it is a prior or a provisional fit, and a solid dot once the calibrated model lands. The prior is wrong by a few centimetres but correct in direction, and — unlike the cancelled fallback — it moves when the eyes move, not when the head does.</p>
 
-  <h3>15.4 · Camera resolution — 480p, not 720p</h3>
-  <p><strong>Cancelled:</strong> the move to 720p. It was meant to give the pupil more pixels; on the machine it was tried on, tracking got <em>worse</em>, not better, and the cost went up.</p>
-  <p><strong>Now:</strong> 480p is the default, and <span class="k">JUNE_GAZE_PRESET=high</span> opts into 720p for comparison. This should only move again with a measurement attached.</p>
+  <h3>15.4 · Camera resolution — 720p again</h3>
+  <p><strong>Cancelled:</strong> the first move to 720p, on the theory that the pupil needs more pixels. It was heavier and, on the machine it was tried on, tracking got worse.</p>
+  <p><strong>Tried and rejected (v0.5):</strong> going back to 480p. It did not work either — the eyes were harder to hold, and the counter showed it. The theory that 480p was the lighter and equally good choice did not survive contact.</p>
+  <p><strong>Now:</strong> 720p is the default while accuracy is being measured, and <span class="k">JUNE_GAZE_PRESET=medium</span> returns to 480p. This is a measurement, not a preference — it should move again only with a number attached, and it has now flip-flopped once, which is a reason to write the number down next time.</p>
 
   <h3>15.5 · Permission buttons</h3>
   <p><strong>Cancelled:</strong> a second button label, "Open Settings", for a permission macOS had denied. Two labels for one action is one label too many.</p>
@@ -1341,8 +1343,8 @@
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.4 · 11 Dec 2026<br>
-  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · <b>v0.4 adds the revision log, the corrected gaze model and the 480p decision</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.5 · 11 Dec 2026<br>
+  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · <b>v0.5 adds the instant prior dot and reinstates 720p</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

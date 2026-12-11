@@ -205,7 +205,7 @@ enum GazeModelStore {
 /// read in place and dropped; nothing is copied out or written.
 final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
-    var onGaze: ((CGPoint?, Bool) -> Void)?
+    var onGaze: ((CGPoint?, Bool, Bool) -> Void)?
     var onStatus: ((String) -> Void)?
     var onFit: ((Double) -> Void)?
     /// Frames with a face, frames with usable eyes, frames at all. Feeds the
@@ -216,6 +216,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private let queue = DispatchQueue(label: "com.june.gaze")
     private var lastProcessed = Date.distantPast
     private var model: GazeModel?
+    private var fitted = false
     private var samples: [GazeSample] = []
     private var collecting = false
     private var guide = CGPoint(x: 0.5, y: 0.5)
@@ -232,6 +233,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
     override init() {
         model = GazeModelStore.load()
+        fitted = model != nil
         super.init()
     }
 
@@ -251,11 +253,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
 
         session.beginConfiguration()
-        // 480p by default: it is what the first working build used, and an
-        // eye is still ~35×12 px, plenty for a dark-blob centroid. Override
-        // with JUNE_GAZE_PRESET=high for 720p.
+        // 720p is the default while we are measuring accuracy. 480p is the
+        // lighter path and returns with JUNE_GAZE_PRESET=medium.
         let requested = ProcessInfo.processInfo.environment["JUNE_GAZE_PRESET"]
-        session.sessionPreset = requested == "high" ? .hd1280x720 : .medium
+        session.sessionPreset = requested == "medium" ? .medium : .hd1280x720
         if session.canAddInput(input) { session.addInput(input) }
 
         let output = AVCaptureVideoDataOutput()
@@ -289,6 +290,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.samples.removeAll(keepingCapacity: true)
             self.collecting = true
             self.model = nil
+            self.fitted = false
             self.smoothed = nil
             self.recent.removeAll()
         }
@@ -301,6 +303,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             guard let fit = GazeModel.fit(samples) else { return (samples.count, 1, false) }
             model = fit.model
             let ok = fit.rms <= 0.13
+            fitted = ok
             if ok {
                 GazeModelStore.save(fit.model, frames: samples.count, error: fit.rms)
             }
@@ -339,7 +342,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         emitCounters()
 
         guard let features else {
-            DispatchQueue.main.async { self.onGaze?(nil, false) }
+            DispatchQueue.main.async { self.onGaze?(nil, false, true) }
             return
         }
 
@@ -351,25 +354,44 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             // shows up while there is still time to react to it. Heavier
             // penalty than the final fit, because half the range is unseen.
             if samples.count >= 100, samples.count % 25 == 0,
-               let fit = GazeModel.fit(samples, lambda: 4.0) {
+               let fit = GazeModel.fit(samples, lambda: 6.0) {
                 model = fit.model
+                fitted = false
                 DispatchQueue.main.async { self.onFit?(fit.rms) }
             }
         }
 
-        guard let raw = model?.point(features) else {
-            DispatchQueue.main.async { self.onGaze?(nil, true) }
-            return
-        }
-
+        // Rough mapping straight away, so the dot is alive from the first
+        // frame instead of waiting for a fit. Direction is fixed by the same
+        // observation that proved the old vertical axis was upside down:
+        // an unmirrored front camera puts your right on the image's left.
+        let provisional = !fitted
+        let raw = model?.point(features) ?? Self.rough(features)
         let point = smooth(raw)
 
         if debug, frames % 30 == 0 {
             let f = features.map { String(format: "%.2f", $0) }
-            NSLog("JUNE gaze %@ -> %.3f, %.3f", f.joined(separator: " "), point.x, point.y)
+            NSLog("JUNE gaze %@ -> %.3f, %.3f (%@)",
+                  f.joined(separator: " "), point.x, point.y,
+                  provisional ? "rough" : "fitted")
         }
 
-        DispatchQueue.main.async { self.onGaze?(point, true) }
+        DispatchQueue.main.async { self.onGaze?(point, true, provisional) }
+    }
+
+    /// The prior, before any calibration: pupil-in-eye position mapped with a
+    /// fixed gain. Wrong by a few centimetres, right in direction, and it
+    /// moves when the eyes move and not when the head does.
+    ///
+    /// Internal rather than private so the self-test can pin the direction.
+    static func rough(_ f: [Double]) -> CGPoint {
+        let mx = f[1]
+        let my = f[2]
+        let gain = 1.9
+        let x = 0.5 - (mx - 0.5) * gain
+        let y = 0.5 + (my - 0.5) * gain
+        return CGPoint(x: min(0.97, max(0.03, x)),
+                       y: min(0.97, max(0.03, y)))
     }
 
     // MARK: Counters
