@@ -1,31 +1,56 @@
 import AppKit
 
-/// Ten compass targets covering the center, all four edges, and all four
-/// corners. Discrete Enter/Space capture gives clean stationary fixations at
-/// the true edges instead of lagging behind a moving dot.
+/// Targets and perimeter ring for eye-extent calibration:
+///   1. Center anchor (Enter)
+///   2. 10-second 360° perimeter eye-rotation ring (measures full eye extent)
+///   3. 4 cardinal edge confirmations: North, East, South, West (Enter each)
 enum CalibrationPath {
     struct Target {
         let name: String
         let point: CGPoint
     }
 
-    static let targets: [Target] = [
-        Target(name: "Center",                   point: CGPoint(x: 0.50, y: 0.50)),
-        Target(name: "Top Center · North",       point: CGPoint(x: 0.50, y: 0.06)),
-        Target(name: "Top Right · North-East",   point: CGPoint(x: 0.94, y: 0.06)),
-        Target(name: "Right · East",             point: CGPoint(x: 0.94, y: 0.50)),
-        Target(name: "Bottom Right · South-East",point: CGPoint(x: 0.94, y: 0.94)),
-        Target(name: "Bottom Center · South",    point: CGPoint(x: 0.50, y: 0.94)),
-        Target(name: "Bottom Left · South-West", point: CGPoint(x: 0.06, y: 0.94)),
-        Target(name: "Left · West",              point: CGPoint(x: 0.06, y: 0.50)),
-        Target(name: "Top Left · North-West",    point: CGPoint(x: 0.06, y: 0.06)),
-        Target(name: "Center · Confirm",         point: CGPoint(x: 0.50, y: 0.50))
+    static let center = Target(name: "Center", point: CGPoint(x: 0.50, y: 0.50))
+
+    static let cardinals: [Target] = [
+        Target(name: "Top Center · North",    point: CGPoint(x: 0.50, y: 0.05)),
+        Target(name: "Right · East",          point: CGPoint(x: 0.95, y: 0.50)),
+        Target(name: "Bottom Center · South", point: CGPoint(x: 0.50, y: 0.95)),
+        Target(name: "Left · West",           point: CGPoint(x: 0.05, y: 0.50))
     ]
+
+    /// Full 9-point compass reference (also used by self-tests).
+    static let targets: [Target] = [
+        Target(name: "Center",                    point: CGPoint(x: 0.50, y: 0.50)),
+        Target(name: "Top Center · North",        point: CGPoint(x: 0.50, y: 0.05)),
+        Target(name: "Top Right · North-East",    point: CGPoint(x: 0.95, y: 0.05)),
+        Target(name: "Right · East",              point: CGPoint(x: 0.95, y: 0.50)),
+        Target(name: "Bottom Right · South-East", point: CGPoint(x: 0.95, y: 0.95)),
+        Target(name: "Bottom Center · South",     point: CGPoint(x: 0.50, y: 0.95)),
+        Target(name: "Bottom Left · South-West",  point: CGPoint(x: 0.05, y: 0.95)),
+        Target(name: "Left · West",               point: CGPoint(x: 0.05, y: 0.50)),
+        Target(name: "Top Left · North-West",     point: CGPoint(x: 0.05, y: 0.05)),
+        Target(name: "Center · Confirm",          point: CGPoint(x: 0.50, y: 0.50))
+    ]
+
+    /// Smooth superellipse loop around the outer 5% edge of the screen,
+    /// starting at Top Center (North) and sweeping clockwise through all edges & corners.
+    static func ringPoint(atProgress p: Double) -> CGPoint {
+        let clamped = min(1, max(0, p))
+        let angle = -Double.pi / 2 + clamped * 2 * Double.pi
+        let c = cos(angle)
+        let s = sin(angle)
+        let exp = 0.68
+        let ux = (c >= 0 ? 1.0 : -1.0) * pow(abs(c), exp)
+        let uy = (s >= 0 ? 1.0 : -1.0) * pow(abs(s), exp)
+        return CGPoint(x: 0.50 + 0.45 * ux, y: 0.50 + 0.45 * uy)
+    }
 }
 
 final class CalibrationCanvas: NSView {
 
-    var targets: [CalibrationPath.Target] = CalibrationPath.targets
+    var showRing = false
+    var targets: [CalibrationPath.Target] = CalibrationPath.cardinals
     var activeIndex: Int?
     var completedCount = 0
     var capturingTarget = false
@@ -47,6 +72,8 @@ final class CalibrationCanvas: NSView {
     override var isOpaque: Bool { true }
 
     func reset() {
+        showRing = false
+        targets = CalibrationPath.cardinals
         activeIndex = nil
         completedCount = 0
         capturingTarget = false
@@ -73,7 +100,8 @@ final class CalibrationCanvas: NSView {
         NSColor.white.setFill()
         bounds.fill()
 
-        drawCompassTargets()
+        drawPerimeterRing()
+        drawCardinalTargets()
         drawDebugPreview()
         drawTrail()
         drawGaze()
@@ -85,18 +113,25 @@ final class CalibrationCanvas: NSView {
         CGPoint(x: p.x * bounds.width, y: p.y * bounds.height)
     }
 
-    private func drawCompassTargets() {
-        let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
+    private func drawPerimeterRing() {
+        let path = NSBezierPath()
+        path.lineWidth = showRing ? 1.5 : 1.0
+        let steps = 180
+        for i in 0...steps {
+            let p = place(CalibrationPath.ringPoint(atProgress: Double(i) / Double(steps)))
+            if i == 0 { path.move(to: p) } else { path.line(to: p) }
+        }
+        path.close()
+        (showRing ? NSColor(calibratedWhite: 0.80, alpha: 1) : NSColor(calibratedWhite: 0.93, alpha: 1)).setStroke()
+        path.stroke()
+    }
 
-        // Draw faint guide circles for all 9 unique positions.
+    private func drawCardinalTargets() {
+        let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
         for (idx, t) in targets.enumerated() {
-            if idx == targets.count - 1 && idx == 9 { continue } // final center overlaps idx 0
+            if idx == activeIndex { continue }
             let c = place(t.point)
             let isDone = idx < completedCount
-            let isActive = idx == activeIndex || (activeIndex == targets.count - 1 && idx == 0)
-
-            if isActive { continue }
-
             let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 14, y: c.y - 14, width: 28, height: 28))
             ring.lineWidth = 1
             (isDone ? accent.withAlphaComponent(0.35) : NSColor(calibratedWhite: 0.88, alpha: 1)).setStroke()
@@ -152,18 +187,10 @@ final class CalibrationCanvas: NSView {
     }
 
     private func drawGuideDot() {
-        let targetPoint: CGPoint?
-        if let idx = activeIndex, idx < targets.count {
-            targetPoint = targets[idx].point
-        } else {
-            targetPoint = guide
-        }
-        guard let p = targetPoint else { return }
-
+        guard let p = guide else { return }
         let center = place(p)
         let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
 
-        // Outer circle on the active target so eyes have a clear anchor.
         let r: CGFloat = capturingTarget ? 22 : 18
         let outer = NSBezierPath(ovalIn: NSRect(x: center.x - r, y: center.y - r,
                                                 width: r * 2, height: r * 2))
@@ -176,13 +203,12 @@ final class CalibrationCanvas: NSView {
             outer.fill()
         }
 
-        // Crisp center dot.
         (capturingTarget ? accent : NSColor(calibratedWhite: 0.10, alpha: 1)).setFill()
         NSBezierPath(ovalIn: NSRect(x: center.x - 4.5, y: center.y - 4.5, width: 9, height: 9)).fill()
     }
 
     /// Build-time live camera & landmark view (press P to toggle), tucked into
-    /// the empty lower-left quadrant so none of the 9 outer/center circles are covered.
+    /// the empty lower-left quadrant away from the perimeter ring & cardinals.
     private func drawDebugPreview() {
         guard showDebugPreview, let frame = debugFrame,
               frame.size.width > 0, frame.size.height > 0 else { return }
@@ -353,8 +379,7 @@ final class CalibrationCanvas: NSView {
         ]
 
         if let message {
-            // Sit cleanly in the upper-middle band (between North y=0.06 and Center y=0.50).
-            let y = activeIndex != nil ? bounds.height * 0.26 : bounds.midY - 54
+            let y = guide != nil ? bounds.height * 0.26 : bounds.midY - 54
             let titleRect = NSRect(x: 0, y: y, width: bounds.width, height: 32)
             (message as NSString).draw(in: titleRect, withAttributes: titleAttrs)
 
@@ -419,11 +444,21 @@ final class CalibrationWindow: NSWindow {
 
 final class CalibrationController {
 
+    private enum Stage {
+        case centerAnchor
+        case perimeterSweep
+        case cardinals(Int)
+    }
+
     private let window: CalibrationWindow
     private let canvas: CalibrationCanvas
     private let tracker = GazeTracker()
 
-    private var currentIndex = 0
+    private var stage: Stage = .centerAnchor
+    private var sweepTimer: Timer?
+    private var sweepStartedAt = Date()
+    private let sweepDuration: TimeInterval = 10.0
+
     private var capturing = false
     private var finished = false
 
@@ -481,11 +516,13 @@ final class CalibrationController {
 
         parent?.orderOut(nil)
 
-        currentIndex = 0
+        stage = .centerAnchor
         capturing = false
         finished = false
         eyesSeen = false
         seenTotal = 0
+        sweepTimer?.invalidate()
+        sweepTimer = nil
 
         canvas.frame = screen.frame
         canvas.reset()
@@ -525,52 +562,125 @@ final class CalibrationController {
     }
 
     private func updatePrompt() {
-        let targets = CalibrationPath.targets
-        guard currentIndex < targets.count else { return }
-        let target = targets[currentIndex]
-        canvas.activeIndex = currentIndex
-        canvas.completedCount = currentIndex
-        canvas.guide = target.point
-        canvas.progress = Double(currentIndex) / Double(targets.count)
-        canvas.message = "Look at \(target.name)"
-        canvas.submessage = "Press Enter or Space (\(currentIndex + 1) / \(targets.count))  \u{00B7}  esc to cancel"
-        canvas.note = nil
+        switch stage {
+        case .centerAnchor:
+            canvas.showRing = false
+            canvas.activeIndex = nil
+            canvas.completedCount = 0
+            canvas.guide = CalibrationPath.center.point
+            canvas.progress = 0.05
+            canvas.message = "Look straight at the Center circle"
+            canvas.submessage = "Face the screen comfortably \u{00B7} press Enter or Space  \u{00B7}  esc to cancel"
+            canvas.note = nil
+
+        case .perimeterSweep:
+            canvas.showRing = true
+            canvas.activeIndex = nil
+            canvas.completedCount = 0
+            canvas.message = "Rotate only your eyes slowly along the outer ring"
+            canvas.submessage = "Keep your head facing the screen \u{00B7} let your pupils reach every edge"
+            canvas.note = nil
+
+        case .cardinals(let idx):
+            let targets = CalibrationPath.cardinals
+            guard idx < targets.count else { return }
+            let target = targets[idx]
+            canvas.showRing = false
+            canvas.activeIndex = idx
+            canvas.completedCount = idx
+            canvas.guide = target.point
+            canvas.progress = 0.65 + 0.35 * (Double(idx) / Double(targets.count))
+            canvas.message = "Look at \(target.name)"
+            canvas.submessage = "Eyes only (face straight) \u{00B7} press Enter or Space (\(idx + 1) / \(targets.count))"
+            canvas.note = nil
+        }
         canvas.needsDisplay = true
     }
 
     private func confirmCurrent() {
         guard !finished, !capturing else { return }
-        let targets = CalibrationPath.targets
-        guard currentIndex < targets.count else { return }
-
         guard eyesSeen else {
             canvas.note = "No eyes detected yet \u{2014} face the camera with good light"
             canvas.needsDisplay = true
             return
         }
 
-        capturing = true
-        canvas.capturingTarget = true
-        canvas.note = "Recording gaze\u{2026}"
-        canvas.needsDisplay = true
+        switch stage {
+        case .centerAnchor:
+            capturing = true
+            canvas.capturingTarget = true
+            canvas.note = "Locking center\u{2026}"
+            canvas.needsDisplay = true
+            tracker.captureTarget(CalibrationPath.center.point, isCenter: true) { [weak self] _ in
+                guard let self, !self.finished else { return }
+                self.capturing = false
+                self.canvas.capturingTarget = false
+                self.startPerimeterSweep()
+            }
 
-        let target = targets[currentIndex]
-        tracker.captureTarget(target.point) { [weak self] _ in
-            guard let self, !self.finished else { return }
-            self.capturing = false
-            self.canvas.capturingTarget = false
-            self.currentIndex += 1
-            if self.currentIndex >= targets.count {
-                self.finish()
-            } else {
-                self.updatePrompt()
+        case .perimeterSweep:
+            // Space/Enter during sweep is ignored so the full 360° extent is recorded.
+            break
+
+        case .cardinals(let idx):
+            let targets = CalibrationPath.cardinals
+            guard idx < targets.count else { return }
+            capturing = true
+            canvas.capturingTarget = true
+            canvas.note = "Recording edge\u{2026}"
+            canvas.needsDisplay = true
+            tracker.captureTarget(targets[idx].point) { [weak self] _ in
+                guard let self, !self.finished else { return }
+                self.capturing = false
+                self.canvas.capturingTarget = false
+                if idx + 1 < targets.count {
+                    self.stage = .cardinals(idx + 1)
+                    self.updatePrompt()
+                } else {
+                    self.finish()
+                }
             }
         }
+    }
+
+    private func startPerimeterSweep() {
+        stage = .perimeterSweep
+        sweepStartedAt = Date()
+        updatePrompt()
+        tracker.setStreaming(true)
+
+        sweepTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.tickSweep()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sweepTimer = timer
+    }
+
+    private func tickSweep() {
+        guard !finished, case .perimeterSweep = stage else { return }
+        let elapsed = Date().timeIntervalSince(sweepStartedAt)
+        let p = elapsed / sweepDuration
+        if p >= 1.0 {
+            sweepTimer?.invalidate()
+            sweepTimer = nil
+            tracker.setStreaming(false)
+            stage = .cardinals(0)
+            updatePrompt()
+            return
+        }
+        let pt = CalibrationPath.ringPoint(atProgress: p)
+        canvas.guide = pt
+        canvas.progress = 0.10 + 0.55 * p
+        tracker.setGuide(pt)
+        canvas.needsDisplay = true
     }
 
     private func finish() {
         guard !finished else { return }
         finished = true
+        sweepTimer?.invalidate()
+        sweepTimer = nil
 
         let result = tracker.finishCollecting()
         tracker.stop()
@@ -581,8 +691,9 @@ final class CalibrationController {
 
         let percent = Int((result.rms * 100).rounded())
 
+        canvas.showRing = false
         canvas.activeIndex = nil
-        canvas.completedCount = CalibrationPath.targets.count
+        canvas.completedCount = CalibrationPath.cardinals.count
         canvas.guide = nil
         canvas.note = nil
         canvas.debugFrame = nil
@@ -617,13 +728,15 @@ final class CalibrationController {
     private func cancel() {
         guard !finished else { return }
         finished = true
+        sweepTimer?.invalidate()
+        sweepTimer = nil
         tracker.stop()
         tracker.onGaze = nil
         tracker.onDebug = nil
         canvas.debugFrame = nil
         window.orderOut(nil)
         onCancel?()
-        if let parent = parentWindow {
+        if let parent = self.parentWindow {
             parent.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }

@@ -186,26 +186,41 @@ enum SelfTest {
             f[4] = my * my
             f[5] = mx * my
             f[6] = 0.35
-            f[10] = 0.5
-            f[11] = 0.5
-            f[12] = 0.2
             return f
         }
 
-        // Train directly on the 10-point compass targets (10 samples each)
-        // and verify that North/South/East/West all reach the true edges.
+        // Simulate realistic asymmetric eye anatomy: looking UP only shifts
+        // pupil -0.06 from center, while looking DOWN shifts +0.14.
+        let extent = GazeExtent(centerX: 0.50, centerY: 0.50,
+                                minX: 0.30, maxX: 0.70,
+                                minY: 0.44, maxY: 0.64)
+
+        func rawForTarget(_ p: CGPoint) -> (Double, Double) {
+            let mx = p.x <= 0.50
+                ? 0.50 + (0.50 - Double(p.x)) / 0.45 * 0.20
+                : 0.50 - (Double(p.x) - 0.50) / 0.45 * 0.20
+            let my = p.y <= 0.50
+                ? 0.50 - (0.50 - Double(p.y)) / 0.45 * 0.06
+                : 0.50 + (Double(p.y) - 0.50) / 0.45 * 0.14
+            return (mx, my)
+        }
+
         var samples: [GazeSample] = []
-        for t in CalibrationPath.targets {
-            let mx = 0.28 + Double(t.point.x) * 0.44
-            let my = 0.28 + Double(t.point.y) * 0.44
-            for _ in 0..<10 {
+        for i in 0..<60 {
+            let pt = CalibrationPath.ringPoint(atProgress: Double(i) / 60.0)
+            let (mx, my) = rawForTarget(pt)
+            samples.append(GazeSample(features: feature(mx, my),
+                                      x: Double(pt.x), y: Double(pt.y)))
+        }
+        for t in [CalibrationPath.center] + CalibrationPath.cardinals {
+            let (mx, my) = rawForTarget(t.point)
+            for _ in 0..<8 {
                 samples.append(GazeSample(features: feature(mx, my),
-                                          x: Double(t.point.x),
-                                          y: Double(t.point.y)))
+                                          x: Double(t.point.x), y: Double(t.point.y)))
             }
         }
 
-        guard let fit = GazeModel.fit(samples) else {
+        guard let fit = GazeModel.fit(samples, extent: extent) else {
             fail("fit returns a model")
             return
         }
@@ -215,25 +230,25 @@ enum SelfTest {
             fit.model.point(feature(mx, my))
         }
 
-        if let north = point(0.50, 0.28 + 0.06 * 0.44),
-           let south = point(0.50, 0.28 + 0.94 * 0.44) {
+        if let north = point(0.50, 0.44),
+           let south = point(0.50, 0.64) {
             check("north reaches the top edge", north.y < 0.12)
             check("south reaches the bottom edge", south.y > 0.88)
         } else {
             fail("vertical edge probe")
         }
 
-        if let west = point(0.28 + 0.06 * 0.44, 0.50),
-           let east = point(0.28 + 0.94 * 0.44, 0.50) {
+        if let west = point(0.70, 0.50),
+           let east = point(0.30, 0.50) {
             check("west reaches the left edge", west.x < 0.12)
             check("east reaches the right edge", east.x > 0.88)
         } else {
             fail("horizontal edge probe")
         }
 
-        check("eye patches, quadratics, and pose are in the vector",
-              GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 61)
-        check("old models are refused", GazeModel.schema == 5)
+        check("eye-only features (no head pose)",
+              GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 57)
+        check("old models are refused", GazeModel.schema == 6)
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(20))) == nil)
 
@@ -242,7 +257,7 @@ enum SelfTest {
         // The uncalibrated dot. Direction is the whole point: without this,
         // the first seconds feel broken even though the numbers are fine.
         let centre = GazeTracker.rough(feature(0.5, 0.5))
-        let up = GazeTracker.rough(feature(0.5, 0.32))
+        let up = GazeTracker.rough(feature(0.5, 0.36))
         let right = GazeTracker.rough(feature(0.32, 0.5))
         check("rough dot: looking up moves it up", up.y < centre.y - 0.05)
         check("rough dot: gaze right moves it right", right.x > centre.x + 0.05)

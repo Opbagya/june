@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.10 <span class="sep">/</span> 11 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.11 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1380,11 +1380,20 @@
   <p><strong>Cancelled (v0.10):</strong> the continuous 2-pass serpentine sweep (where 90% of frames sat near the middle and gaze lagged behind the moving dot at the turns, causing ridge regression to shrink predictions toward the center and stop short of the North/South/East/West edges) and the oversized <span class="k">12×6</span> (144-cell) eye patches.</p>
   <p><strong>Now:</strong> <strong>10 stationary compass targets</strong> across Center, North, North-East, East, South-East, South, South-West, West, North-West, and Center (confirm) at 6% screen margin. You look squarely at the highlighted circle and press <strong>Enter</strong> (or <strong>Space</strong>); JUNE captures ~10 stationary frames around that keypress (the 6 frames already holding steady right before Enter + 4 frames right after) and advances to the next circle.</p>
   <p><strong>Also now:</strong> compact <strong>6×4 eye patches</strong> (48 cells total, matched to a ~30×10 px webcam eye) plus explicit quadratic terms (<span class="k">mx², my², mx·my</span>) in a 61-feature vector (<span class="k">schema = 5</span>), followed by a linear post-fit axis stretch (<span class="k">GazeModel.rescale</span>) folded directly into <span class="k">wx, wy</span> so looking at the top, bottom, left, and right edges reaches the true screen boundaries without shrinkage. Minimum sample threshold lowered to 45 (<span class="k">values.count >= 16</span> in <span class="k">pupil(in:)</span> for smaller eyes). Debug camera preview moved to the empty lower-left quadrant so all 9 edge/corner circles stay clear.</p>
+  <h3>15.16 · Circular eye-extent calibration, eye-only features, and 1080p capture</h3>
+  <p><strong>Cancelled (v0.11):</strong> including head pose (<span class="k">yaw, pitch, roll</span>) and face box (<span class="k">faceX, faceY, faceW</span>) inside the 1-pass calibration model — because tiny head movements toward the target during calibration caused ridge regression to learn <em>head direction</em> instead of <em>eye rotation</em>, forcing the user to turn their face sideways or look at the sky to reach the screen edges. Also cancelled: keeping 720p as the default (~28×9 px per eye) and linear darkness weights at 0.45 in <span class="k">pupil(in:)</span>.</p>
+  <p><strong>Now:</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Three-step eye-extent calibration:</strong> (1) look straight at the <strong>Center</strong> circle and press Enter to lock neutral eye center; (2) keep your head facing the screen and rotate only your eyes slowly along a <strong>10-second 360° perimeter ring</strong> touching every edge and corner, measuring your true 3%–97% asymmetric pupil extent envelope (<span class="k">GazeExtent</span>); (3) confirm the 4 cardinal edges (<strong>North, East, South, West</strong>) with eyes only.</li>
+    <li><strong>Asymmetric extent normalisation:</strong> upward eye travel is anatomically smaller in pixels than downward travel; <span class="k">GazeExtent</span> normalises <span class="k">[minY..centerY] → [-1..0]</span> separately from <span class="k">[centerY..maxY] → [0..+1]</span> so looking up at the top of the screen maps cleanly to <span class="k">y = 0.05</span>.</li>
+    <li><strong>Eye-only 57-feature vector (<span class="k">schema = 6</span>):</strong> <span class="k">[1, nx, ny, nx², ny², nx·ny, openness, diffX, diffY, left6×4, right6×4]</span>. Zero head pose or face coordinates, so eyes alone drive 100% of screen travel.</li>
+    <li><strong>1080p capture &amp; squared-darkness pupil finder:</strong> uses <span class="k">.hd1920x1080</span> when supported (~42×14 px per eye; <span class="k">JUNE_GAZE_PRESET=720</span> or <span class="k">medium</span> to step down), and <span class="k">pupil(in:)</span> squares the darkness weight (<span class="k">cut = 0.28</span>) so eyelashes don't pull the centroid back to center.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.10 · 11 Dec 2026<br>
-  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · v0.6 adopted eye patches and head pose · v0.7 fixed Accessibility and added the debug preview · v0.8 adopted the matte slate micro-bar HUD and SpeechAnalyzer · v0.9 fixed the double Accessibility popup and gaze jitter · <b>v0.10 switches to 10-point Enter-to-register compass calibration, 6×4 patches, and edge-stretch rescaling</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.11 · 12 Dec 2026<br>
+  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot · v0.6 adopted eye patches · v0.7 fixed Accessibility · v0.8 adopted the matte slate micro-bar HUD and SpeechAnalyzer · v0.9 fixed the double Accessibility popup and gaze jitter · v0.10 tested 10-point compass calibration · <b>v0.11 drops head-pose cheating, adds 360° eye-extent calibration, 1080p, and squared-darkness pupil tracking</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

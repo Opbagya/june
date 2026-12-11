@@ -134,23 +134,23 @@ final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {
 
     private func tick() {
         let elapsed = Date().timeIntervalSince(startedAt)
-        let targets = CalibrationPath.targets
-        let perStep: TimeInterval = 1.2
-        let index = min(targets.count - 1, Int(elapsed / perStep))
-        let target = targets[index]
+        let duration: TimeInterval = 10.0
+        let p = min(1, elapsed / duration)
+        let pt = CalibrationPath.ringPoint(atProgress: p)
 
-        canvas.activeIndex = index
-        canvas.completedCount = index
-        canvas.guide = target.point
-        canvas.progress = Double(index + 1) / Double(targets.count)
-        canvas.message = "Look at \(target.name)"
-        canvas.submessage = "Press Enter or Space (\(index + 1) / \(targets.count))  \u{00B7}  esc to cancel"
+        canvas.showRing = true
+        canvas.activeIndex = nil
+        canvas.completedCount = 0
+        canvas.guide = pt
+        canvas.progress = p
+        canvas.message = "Rotate only your eyes slowly along the outer ring"
+        canvas.submessage = "Keep your head facing the screen \u{00B7} esc to cancel"
 
-        let gaze = CGPoint(x: target.point.x + sin(elapsed * 2.4) * 0.015,
-                           y: target.point.y + cos(elapsed * 1.9) * 0.012)
+        let gaze = CGPoint(x: pt.x + sin(elapsed * 2.4) * 0.014,
+                           y: pt.y + cos(elapsed * 1.9) * 0.012)
         canvas.gaze = gaze
         canvas.faceFound = true
-        canvas.provisional = index < 3
+        canvas.provisional = p < 0.45
         canvas.stats = String(format: "camera 19/s  \u{00B7}  face 19/s  \u{00B7}  eyes 18/s  \u{00B7}  %d frames",
                               Int(elapsed * 18))
         canvas.addTrail(gaze)

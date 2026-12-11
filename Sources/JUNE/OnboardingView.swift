@@ -163,7 +163,7 @@ struct OnboardingView: View {
                     .foregroundStyle(JColor.ink)
                 Text(state.calibrated
                      ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
-                     : "10 points \u{00B7} look at each circle and press Enter")
+                     : "Center \u{00B7} 360\u{00B0} eye ring \u{00B7} 4 edge checks")
                     .font(.system(size: 12))
                     .foregroundStyle(JColor.secondary)
             }
@@ -290,26 +290,30 @@ struct PrimaryButtonStyle: ButtonStyle {
 struct GazeDiagram: View {
     var body: some View {
         Canvas { context, size in
-            let cols: [CGFloat] = [10, size.width / 2, size.width - 10]
-            let rows: [CGFloat] = [9, size.height / 2, size.height - 9]
-            let box = CGRect(x: cols[0], y: rows[0],
-                             width: cols[2] - cols[0], height: rows[2] - rows[0])
-            context.stroke(Path(box),
-                           with: .color(JColor.hairline),
-                           style: StrokeStyle(lineWidth: 1))
+            let insetX: CGFloat = 10
+            let insetY: CGFloat = 8
+            let ringRect = CGRect(x: insetX, y: insetY,
+                                  width: size.width - insetX * 2,
+                                  height: size.height - insetY * 2)
+            let ring = Path(roundedRect: ringRect, cornerRadius: 12)
+            context.stroke(ring,
+                           with: .color(JColor.accent.opacity(0.45)),
+                           style: StrokeStyle(lineWidth: 1.2))
 
-            for r in 0..<3 {
-                for c in 0..<3 {
-                    let pt = CGPoint(x: cols[c], y: rows[r])
-                    let isNorth = (r == 0 && c == 1)
-                    let radius: CGFloat = isNorth ? 3.2 : 2.3
-                    let rect = CGRect(x: pt.x - radius, y: pt.y - radius,
-                                      width: radius * 2, height: radius * 2)
-                    context.fill(Path(ellipseIn: rect),
-                                 with: .color(isNorth ? JColor.accent : JColor.secondary.opacity(0.45)))
-                }
+            let pts = [
+                CGPoint(x: size.width / 2, y: size.height / 2),
+                CGPoint(x: size.width / 2, y: insetY),
+                CGPoint(x: size.width - insetX, y: size.height / 2),
+                CGPoint(x: size.width / 2, y: size.height - insetY),
+                CGPoint(x: insetX, y: size.height / 2)
+            ]
+            for (idx, pt) in pts.enumerated() {
+                let r: CGFloat = idx == 1 ? 3.2 : 2.3
+                let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+                context.fill(Path(ellipseIn: rect),
+                             with: .color(idx == 1 ? JColor.accent : JColor.secondary.opacity(0.5)))
             }
         }
-        .accessibilityLabel("10-point compass calibration")
+        .accessibilityLabel("Eye-extent ring calibration")
     }
 }

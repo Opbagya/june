@@ -82,21 +82,17 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 
 ## Calibration
 
-The eye-tracking setup is a full-screen white canvas with **10 compass targets**
-(Center, North, NE, East, SE, South, SW, West, NW, Center). Look at the active
-circle and press **Enter** (or **Space**); JUNE captures ~10 stationary frames
-around each keypress and advances automatically. A hollow ring shows the live
-estimate before fitting and becomes a solid pine dot once calibrated. Esc cancels.
+The eye-tracking setup is a full-screen white canvas in three short steps:
 
-The estimator combines pupil-in-eye position, its quadratic terms (`mx²`, `my²`,
-`mx·my`), eye openness, head pose (`yaw`, `pitch`, `roll`), face box, and two
-compact 6×4 greyscale eye patches (61 features total). Ridge regression on
-standardised columns is followed by per-axis linear rescaling so predictions
-reach the true edges of the screen. Models above 16% average error are refused.
+1. **Center anchor** — face the screen comfortably, look at the center circle, and press **Enter** (or **Space**).
+2. **360° eye-extent ring (10 s)** — keep your head still and trace the outer perimeter ring slowly with only your eyes, touching every edge and corner so JUNE measures your eyes' full physical travel.
+3. **4 edge confirmations** — look at North, East, South, and West (eyes only) and press **Enter** on each.
 
-Camera frames are read in place at 720p, ~18 fps, and dropped. Nothing is
-copied out, encoded, written or sent. `JUNE_GAZE_PRESET=medium` switches to
-480p.
+The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused.
+
+Camera frames are read in place at 1080p (when supported, ~18 fps) and dropped.
+Nothing is copied out, encoded, written or sent. `JUNE_GAZE_PRESET=720` or
+`medium` steps down to 720p or 480p.
 
 Run `JUNE --gaze-demo` to see the saved model tracking live, full screen,
 without collecting anything.

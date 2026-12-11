@@ -14,29 +14,89 @@ struct GazeSample {
     var y: Double
 }
 
-/// The feature vector: eye geometry + quadratic terms + head pose + compact
-/// 6×4 greyscale eye patches (24 cells per eye).
+/// Per-user pupil envelope measured from Center + the 360° eye-rotation sweep.
+/// Normalising upward and downward travel separately solves the anatomy mismatch
+/// where an eyelid lets the iris travel farther down than up in pixels.
+struct GazeExtent: Codable, Equatable {
+    var centerX: Double
+    var centerY: Double
+    var minX: Double
+    var maxX: Double
+    var minY: Double
+    var maxY: Double
+
+    static let `default` = GazeExtent(
+        centerX: 0.50, centerY: 0.50,
+        minX: 0.30, maxX: 0.70,
+        minY: 0.34, maxY: 0.68
+    )
+
+    func normalize(mx: Double, my: Double) -> (nx: Double, ny: Double) {
+        let nx: Double
+        if mx <= centerX {
+            nx = (centerX - mx) / max(0.025, centerX - minX)
+        } else {
+            nx = -(mx - centerX) / max(0.025, maxX - centerX)
+        }
+
+        let ny: Double
+        if my <= centerY {
+            ny = -(centerY - my) / max(0.020, centerY - minY)
+        } else {
+            ny = (my - centerY) / max(0.020, maxY - centerY)
+        }
+
+        return (min(1.4, max(-1.4, nx)), min(1.4, max(-1.4, ny)))
+    }
+
+    static func estimate(from samples: [GazeSample],
+                         center: (Double, Double)? = nil) -> GazeExtent {
+        let xs = samples.map { $0.features[1] }.sorted()
+        let ys = samples.map { $0.features[2] }.sorted()
+        guard !xs.isEmpty, !ys.isEmpty else { return .default }
+
+        func pct(_ sorted: [Double], _ p: Double) -> Double {
+            let idx = min(sorted.count - 1, max(0, Int((Double(sorted.count - 1) * p).rounded())))
+            return sorted[idx]
+        }
+
+        let minX = pct(xs, 0.03)
+        let maxX = pct(xs, 0.97)
+        let minY = pct(ys, 0.03)
+        let maxY = pct(ys, 0.97)
+        let cx = center?.0 ?? ((minX + maxX) * 0.5)
+        let cy = center?.1 ?? ((minY + maxY) * 0.5)
+        return GazeExtent(centerX: cx, centerY: cy,
+                          minX: min(minX, cx - 0.025), maxX: max(maxX, cx + 0.025),
+                          minY: min(minY, cy - 0.020), maxY: max(maxY, cy + 0.020))
+    }
+}
+
+/// Eye-only feature vector: normalized pupil travel + quadratic terms +
+/// openness + binocular difference + compact 6×4 greyscale eye patches.
+///
+/// Head pose and face box are deliberately excluded so the model cannot cheat
+/// by tracking head turns instead of eye rotation.
 ///
 /// Layout:
 ///   0        bias
-///   1,2      pupil-in-eye x, y (mean of the two eyes)
-///   3,4,5    mx², my², mx·my
+///   1,2      pupil-in-eye mx, my (normalized via `GazeExtent` inside `GazeModel`)
+///   3,4,5    nx², ny², nx·ny
 ///   6        openness (eye height / width)
-///   7,8,9    head yaw, pitch, roll in radians
-///   10,11,12 face centre x, y and width, normalised
-///   13…      left eye patch, 6×4, then right eye patch, 6×4
+///   7,8      left - right pupil separation (dx, dy)
+///   9…       left eye patch, 6×4, then right eye patch, 6×4
 enum GazeFeatures {
     static let patchWidth = 6
     static let patchHeight = 4
     static let patchCount = patchWidth * patchHeight
-    static let patchOffset = 13
+    static let patchOffset = 9
     static let dimension = patchOffset + patchCount * 2
-    static let schema = 5
+    static let schema = 6
 
     static let minimumSamples = 45
 }
 
-/// A linear model from eye appearance and head pose to a screen point.
+/// A linear model from eye appearance and extent-normalized pupil geometry to screen space.
 struct GazeModel {
 
     static let dimension = GazeFeatures.dimension
@@ -44,9 +104,24 @@ struct GazeModel {
 
     let wx: [Double]
     let wy: [Double]
+    let extent: GazeExtent
 
-    func point(_ features: [Double]) -> CGPoint? {
-        guard features.count == wx.count, wx.count == wy.count else { return nil }
+    /// Converts raw extracted features `(mx, my, ...)` into extent-normalized
+    /// model inputs `(nx, ny, nx², ny², nx·ny, ...)`.
+    static func modelFeatures(_ raw: [Double], extent: GazeExtent) -> [Double] {
+        var f = raw
+        let (nx, ny) = extent.normalize(mx: raw[1], my: raw[2])
+        f[1] = nx
+        f[2] = ny
+        f[3] = nx * nx
+        f[4] = ny * ny
+        f[5] = nx * ny
+        return f
+    }
+
+    func point(_ rawFeatures: [Double]) -> CGPoint? {
+        guard rawFeatures.count == wx.count, wx.count == wy.count else { return nil }
+        let features = Self.modelFeatures(rawFeatures, extent: extent)
         var x = 0.0
         var y = 0.0
         for i in 0..<wx.count {
@@ -57,16 +132,18 @@ struct GazeModel {
         return CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
     }
 
-    /// Ridge fit on standardised features. Standardising matters: raw degrees
-    /// and raw 0–1 coordinates in one matrix make the penalty meaningless and
-    /// hand the model to whichever column has the biggest numbers.
-    ///
-    /// Returns the model and the RMS error in screen units (0–1).
-    static func fit(_ samples: [GazeSample],
+    /// Ridge fit on extent-normalized, standardised features.
+    static func fit(_ rawSamples: [GazeSample],
+                    extent suppliedExtent: GazeExtent? = nil,
                     lambda: Double = 0) -> (model: GazeModel, rms: Double)? {
-        guard samples.count >= GazeFeatures.minimumSamples else { return nil }
+        guard rawSamples.count >= GazeFeatures.minimumSamples else { return nil }
         let d = dimension
-        for s in samples where s.features.count != d { return nil }
+        for s in rawSamples where s.features.count != d { return nil }
+
+        let extent = suppliedExtent ?? GazeExtent.estimate(from: rawSamples)
+        let samples = rawSamples.map {
+            GazeSample(features: modelFeatures($0.features, extent: extent), x: $0.x, y: $0.y)
+        }
 
         let ridge = lambda > 0 ? lambda : max(2.0, min(14.0, 0.05 * Double(samples.count)))
 
@@ -106,12 +183,8 @@ struct GazeModel {
             }
         }
 
-        // Columns 1..12 are explicit eye geometry, quadratics, & head pose;
-        // 13..60 are 48 correlated patch pixels. Light shrinkage on geometry
-        // preserves full edge/upward travel; stronger shrinkage on patches
-        // stops 48 pixels from drowning out `my` or amplifying jitter.
         for i in 1..<d {
-            let penalty = i < GazeFeatures.patchOffset ? ridge * 0.15 : ridge * 6.0
+            let penalty = i < GazeFeatures.patchOffset ? ridge * 0.15 : ridge * 8.0
             a[i][i] += penalty
         }
         a[0][0] = 1
@@ -134,19 +207,17 @@ struct GazeModel {
         wx[0] = cx
         wy[0] = cy
 
-        // Undo ridge shrinkage bias along each axis so North/South/East/West
-        // predictions reach the true screen edges instead of stopping halfway.
         rescale(samples: samples, weights: &wx, target: { $0.x })
         rescale(samples: samples, weights: &wy, target: { $0.y })
 
-        let model = GazeModel(wx: wx, wy: wy)
+        let model = GazeModel(wx: wx, wy: wy, extent: extent)
 
         var err = 0.0
-        for s in samples {
+        for s in rawSamples {
             guard let p = model.point(s.features) else { return nil }
             err += (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y)
         }
-        return (model, sqrt(err / Double(samples.count)))
+        return (model, sqrt(err / Double(rawSamples.count)))
     }
 
     private static func rescale(samples: [GazeSample],
@@ -214,6 +285,7 @@ enum GazeModelStore {
     private static let keySchema = "june.gaze.schema"
     private static let keyX = "june.gaze.wx"
     private static let keyY = "june.gaze.wy"
+    private static let keyExtent = "june.gaze.extent"
     private static let keyN = "june.gaze.frames"
     private static let keyError = "june.gaze.error"
 
@@ -222,7 +294,8 @@ enum GazeModelStore {
             return false
         }
         guard let x = UserDefaults.standard.array(forKey: keyX) as? [Double],
-              let y = UserDefaults.standard.array(forKey: keyY) as? [Double] else {
+              let y = UserDefaults.standard.array(forKey: keyY) as? [Double],
+              UserDefaults.standard.data(forKey: keyExtent) != nil else {
             return false
         }
         return x.count == GazeModel.dimension && y.count == GazeModel.dimension
@@ -239,22 +312,27 @@ enum GazeModelStore {
     static func load() -> GazeModel? {
         guard exists,
               let x = UserDefaults.standard.array(forKey: keyX) as? [Double],
-              let y = UserDefaults.standard.array(forKey: keyY) as? [Double] else {
+              let y = UserDefaults.standard.array(forKey: keyY) as? [Double],
+              let data = UserDefaults.standard.data(forKey: keyExtent),
+              let extent = try? JSONDecoder().decode(GazeExtent.self, from: data) else {
             return nil
         }
-        return GazeModel(wx: x, wy: y)
+        return GazeModel(wx: x, wy: y, extent: extent)
     }
 
     static func save(_ model: GazeModel, frames: Int, error: Double) {
         UserDefaults.standard.set(GazeModel.schema, forKey: keySchema)
         UserDefaults.standard.set(model.wx, forKey: keyX)
         UserDefaults.standard.set(model.wy, forKey: keyY)
+        if let data = try? JSONEncoder().encode(model.extent) {
+            UserDefaults.standard.set(data, forKey: keyExtent)
+        }
         UserDefaults.standard.set(frames, forKey: keyN)
         UserDefaults.standard.set(error, forKey: keyError)
     }
 
     static func clear() {
-        for key in [keySchema, keyX, keyY, keyN, keyError] {
+        for key in [keySchema, keyX, keyY, keyExtent, keyN, keyError] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -309,6 +387,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var fitted = false
     private var samples: [GazeSample] = []
     private var collecting = false
+    private var streaming = false
+    private var centerAnchor: (Double, Double)?
+    private var liveExtent: GazeExtent?
     private var guide = CGPoint(x: 0.5, y: 0.5)
     private var smoothed: CGPoint?
     private var recent: [CGPoint] = []
@@ -347,10 +428,19 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
 
         session.beginConfiguration()
-        // 720p is the default while we are measuring accuracy. 480p is the
-        // lighter path and returns with JUNE_GAZE_PRESET=medium.
+        // 1080p gives ~42×14 px per eye (2.25× more pixels than 720p) so small
+        // upward/lateral eye movements resolve cleanly. Override with
+        // JUNE_GAZE_PRESET=720 or medium.
         let requested = ProcessInfo.processInfo.environment["JUNE_GAZE_PRESET"]
-        session.sessionPreset = requested == "medium" ? .medium : .hd1280x720
+        if requested == "medium" {
+            session.sessionPreset = .medium
+        } else if requested == "720" {
+            session.sessionPreset = .hd1280x720
+        } else if session.canSetSessionPreset(.hd1920x1080) {
+            session.sessionPreset = .hd1920x1080
+        } else {
+            session.sessionPreset = .hd1280x720
+        }
         if session.canAddInput(input) { session.addInput(input) }
 
         let output = AVCaptureVideoDataOutput()
@@ -383,6 +473,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         queue.async {
             self.samples.removeAll(keepingCapacity: true)
             self.collecting = true
+            self.streaming = false
+            self.centerAnchor = nil
+            self.liveExtent = nil
             self.burstRemaining = 0
             self.burstCompletion = nil
             self.model = nil
@@ -392,20 +485,43 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
     }
 
+    func setStreaming(_ enabled: Bool) {
+        queue.async {
+            self.streaming = enabled
+            if !enabled {
+                self.liveExtent = GazeExtent.estimate(from: self.samples, center: self.centerAnchor)
+                self.maybeProvisionalFit()
+            }
+        }
+    }
+
     /// Captures ~10 stationary frames around an Enter press (the last 6 valid
     /// frames already holding steady on the dot + 4 fresh frames right after).
-    func captureTarget(_ point: CGPoint, completion: @escaping (Int) -> Void) {
+    func captureTarget(_ point: CGPoint,
+                       isCenter: Bool = false,
+                       completion: @escaping (Int) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
             self.collecting = true
             self.guide = point
+            let startIdx = self.samples.count
             let prior = self.recentFeatures.suffix(6)
             for f in prior {
                 self.samples.append(GazeSample(features: f, x: Double(point.x), y: Double(point.y)))
             }
             self.burstTarget = point
             self.burstRemaining = 4
-            self.burstCompletion = completion
+            self.burstCompletion = { [weak self] total in
+                if isCenter, let self {
+                    let slice = self.samples.dropFirst(startIdx)
+                    if !slice.isEmpty {
+                        let mx = slice.map { $0.features[1] }.reduce(0, +) / Double(slice.count)
+                        let my = slice.map { $0.features[2] }.reduce(0, +) / Double(slice.count)
+                        self.centerAnchor = (mx, my)
+                    }
+                }
+                completion(total)
+            }
 
             // Safety valve: don't stall if eyes blinked right after Enter.
             self.queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
@@ -420,7 +536,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     }
 
     private func maybeProvisionalFit() {
-        guard samples.count >= 36, let fit = GazeModel.fit(samples) else { return }
+        guard samples.count >= GazeFeatures.minimumSamples else { return }
+        let ext = GazeExtent.estimate(from: samples, center: centerAnchor)
+        liveExtent = ext
+        guard let fit = GazeModel.fit(samples, extent: ext) else { return }
         model = fit.model
         fitted = false
         DispatchQueue.main.async { self.onFit?(fit.rms) }
@@ -429,12 +548,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     func finishCollecting() -> (frames: Int, rms: Double, ok: Bool) {
         queue.sync {
             collecting = false
+            streaming = false
             burstRemaining = 0
             burstCompletion = nil
             guard samples.count >= GazeFeatures.minimumSamples else {
                 return (samples.count, 1, false)
             }
-            guard let fit = GazeModel.fit(samples) else { return (samples.count, 1, false) }
+            let ext = GazeExtent.estimate(from: samples, center: centerAnchor)
+            guard let fit = GazeModel.fit(samples, extent: ext) else {
+                return (samples.count, 1, false)
+            }
             model = fit.model
             let ok = fit.rms <= 0.16
             fitted = ok
@@ -489,6 +612,13 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         recentFeatures.append(features)
         if recentFeatures.count > 8 { recentFeatures.removeFirst(recentFeatures.count - 8) }
 
+        if streaming {
+            samples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
+            if samples.count >= 60, samples.count % 30 == 0 {
+                maybeProvisionalFit()
+            }
+        }
+
         if burstRemaining > 0 {
             samples.append(GazeSample(features: features,
                                       x: Double(burstTarget.x),
@@ -502,12 +632,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             }
         }
 
-        // Rough mapping straight away, so the dot is alive from the first
-        // frame instead of waiting for a fit. Direction is fixed by the same
-        // observation that proved the old vertical axis was upside down:
-        // an unmirrored front camera puts your right on the image's left.
+        // Rough mapping straight away, using the measured extent once available.
         let provisional = !fitted
-        let raw = model?.point(features) ?? Self.rough(features)
+        let raw = model?.point(features) ?? Self.rough(features, extent: liveExtent ?? .default)
         let point = smooth(raw)
 
         if debug, frames % 30 == 0 {
@@ -520,17 +647,12 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         DispatchQueue.main.async { self.onGaze?(point, true, provisional) }
     }
 
-    /// The prior, before any calibration: pupil-in-eye position mapped with a
-    /// fixed gain. Wrong by a few centimetres, right in direction, and it
-    /// moves when the eyes move and not when the head does.
-    ///
-    /// Internal rather than private so the self-test can pin the direction.
-    static func rough(_ f: [Double]) -> CGPoint {
-        let mx = f[1]
-        let my = f[2]
-        let gain = 1.9
-        let x = 0.5 - (mx - 0.5) * gain
-        let y = 0.5 + (my - 0.5) * gain
+    /// The prior, before calibration finishes: extent-normalized pupil-in-eye
+    /// position mapped across the screen. Moves when the eyes move, not head.
+    static func rough(_ f: [Double], extent: GazeExtent = .default) -> CGPoint {
+        let (nx, ny) = extent.normalize(mx: f[1], my: f[2])
+        let x = 0.5 + nx * 0.46
+        let y = 0.5 + ny * 0.46
         return CGPoint(x: min(0.97, max(0.03, x)),
                        y: min(0.97, max(0.03, y)))
     }
@@ -674,7 +796,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let mx = (left.x + right.x) / 2
         // Eye-box y runs up; my is 0 at the top, so the rough prior and the
         // fitted model agree with the screen's downward y.
-        let my = 1 - (left.y + right.y) / 2
+        let ly = 1 - left.y
+        let ry = 1 - right.y
+        let my = (ly + ry) / 2
         let openness = (left.open + right.open) / 2
 
         // A blink has no gaze in it, and a closed eye has no picture either.
@@ -691,12 +815,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         f[4] = my * my
         f[5] = mx * my
         f[6] = openness
-        f[7] = face.yaw?.doubleValue ?? 0
-        f[8] = face.pitch?.doubleValue ?? 0
-        f[9] = face.roll?.doubleValue ?? 0
-        f[10] = Double(face.boundingBox.midX)
-        f[11] = Double(face.boundingBox.midY)
-        f[12] = Double(face.boundingBox.width)
+        f[7] = left.x - right.x
+        f[8] = ly - ry
         for i in 0..<GazeFeatures.patchCount {
             f[GazeFeatures.patchOffset + i] = leftPatch[i]
             f[GazeFeatures.patchOffset + GazeFeatures.patchCount + i] = rightPatch[i]
@@ -900,13 +1020,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         // Washed out, closed, or no dark blob: no usable pupil.
         guard high - low >= 0.05 else { return nil }
 
-        let cut = low + (high - low) * 0.45
+        let cut = low + (high - low) * 0.28
         var sx = 0.0
         var sy = 0.0
         var sw = 0.0
         for i in 0..<values.count {
-            let w = cut - values[i]
-            if w <= 0 { continue }
+            let d = cut - values[i]
+            if d <= 0 { continue }
+            // Squared weight concentrates on the dark pupil core rather than
+            // letting eyelashes or lid creases pull the centroid toward center.
+            let w = d * d
             sx += Double(px[i]) * w
             sy += Double(py[i]) * w
             sw += w
