@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.12 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.13 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1398,11 +1398,19 @@
     <li><strong>Test 2 of 2 — Edge &amp; Corner Circles:</strong> automatic 1.15 s dwell per compass circle (with a clockwise pine progress arc around the circle), covering all 8 perimeter directions + Center without pressing any key.</li>
     <li><strong>Live desktop gaze dot (<span class="k">GazeOverlay</span>):</strong> when JUNE is running with camera granted and a saved model, <span class="k">Session.gaze</span> stays live and renders a tiny click-through deep-pine gaze indicator across the desktop (toggleable in the menu bar via <em>Show Gaze Dot</em>).</li>
   </ul>
+  <h3>15.18 · Lid tap touch: combined camera micro-shake + mic thump + gaze</h3>
+  <p><strong>Why hardware IMU wasn't used first:</strong> tested directly on this Mac (<span class="k">MacBookAir10,1</span>, Apple M1) via <span class="k">ioreg</span> and <span class="k">IOHIDManager</span> — neither the 0.01° Lid Angle Sensor (<span class="k">0x05AC/0x8104</span>) nor the Bosch SPU accelerometer (<span class="k">AppleSPUHIDDevice usage 3</span>) emits reports on M1 Air (those require M2+ or M1 Pro/Max).</p>
+  <p><strong>Now:</strong> JUNE fuses two signals already available on every MacBook within a <strong>220 ms</strong> window (with a 650 ms cooldown):</p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Mic chassis thump (<span class="k">MicThumpDetector</span>):</strong> inspects the existing live mic tap in memory for short, high-crest impulses (<span class="k">peak ≥ 0.032</span>, <span class="k">≥ 5× baseline</span>, <span class="k">crest ≥ 4.0</span>) while ignoring steady speech.</li>
+    <li><strong>Camera micro-shake (<span class="k">CameraShakeDetector</span>):</strong> runs at full <strong>30 fps</strong> before the 18 fps face-landmark throttle. Supports both built-in Vision <span class="k">VNTranslationalImageRegistrationRequest</span> on a reusable 320×180 copy (230 KB RAM, ~0.8 ms warm — <strong>default</strong>, <span class="k">vision</span>) and a ~40-line corner-patch SAD shift check (<span class="k">JUNE_SHAKE_METHOD=corner</span>) for head-to-head comparison.</li>
+    <li><strong>Gaze target press (<span class="k">AX.touchAt</span>):</strong> when both signals coincide, JUNE probes Accessibility at <span class="k">session.lastGaze</span> (with a ±16 px snap ring), presses interactive items (Dock apps, buttons, links, tabs), and announces e.g. <em>Touched · Brave Browser</em>. Toggleable anytime from the menu bar (<em>Lid Tap Touch</em>, ⌘T).</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.12 · 12 Dec 2026<br>
-  v0.2–v0.10 covered voice-first control, HUD unslopping, SpeechAnalyzer, and early gaze models · v0.11 added 360° eye-extent calibration and 1080p · <b>v0.12 makes both calibration tests automatic (no Enter required) and runs the live gaze dot on the desktop</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.13 · 12 Dec 2026<br>
+  v0.2–v0.12 covered voice-first control, HUD unslopping, SpeechAnalyzer, 1080p circular eye-extent calibration, and live desktop gaze · <b>v0.13 adds combined camera-shake + mic-thump + gaze lid-tap touch (Vision registration &amp; corner-patch modes)</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

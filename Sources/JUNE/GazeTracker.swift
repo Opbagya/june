@@ -372,6 +372,10 @@ struct GazeDebugFrame {
 /// read in place and dropped; nothing is copied out or written.
 final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
+    enum ShakeMethod: String {
+        case vision, corner
+    }
+
     var onGaze: ((CGPoint?, Bool, Bool) -> Void)?
     var onStatus: ((String) -> Void)?
     var onFit: ((Double) -> Void)?
@@ -379,6 +383,13 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     /// live counter on the canvas, so a silent failure is visible.
     var onCounters: ((Int, Int, Int) -> Void)?
     var onDebug: ((GazeDebugFrame) -> Void)?
+    var onCameraShake: ((Date, Double) -> Void)?
+    var detectShake = false
+
+    let shakeMethod: ShakeMethod = {
+        ProcessInfo.processInfo.environment["JUNE_SHAKE_METHOD"] == "corner" ? .corner : .vision
+    }()
+    private var shakeTracker = CameraShakeDetector()
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
@@ -583,9 +594,18 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                        didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         let now = Date()
+        guard let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        // Shake detection runs at full camera fps (30 fps) before the 18 fps
+        // face-landmark throttle so short 20-30 ms lid taps aren't missed.
+        if detectShake || onCameraShake != nil,
+           let shift = shakeTracker.feed(pixel: pixel, method: shakeMethod, now: now) {
+            if debug { NSLog("JUNE cam-shake (%.2f px, %@)", shift, shakeMethod.rawValue) }
+            DispatchQueue.main.async { self.onCameraShake?(now, shift) }
+        }
+
         guard now.timeIntervalSince(lastProcessed) >= 1.0 / 18.0 else { return }
         lastProcessed = now
-        guard let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
         let request = VNDetectFaceLandmarksRequest()
         let handler = VNImageRequestHandler(cvPixelBuffer: pixel, orientation: .up)
@@ -1048,5 +1068,157 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         return (x: (sx / sw - minX) / bw,
                 y: (sy / sw - minY) / bh,
                 open: openness)
+    }
+}
+
+// MARK: - Camera micro-shake detector
+
+/// Measures frame-to-frame camera lid shake for tap detection, supporting both
+/// Vision's built-in `VNTranslationalImageRegistrationRequest` (downscaled copy)
+/// and a direct ~40-line corner-patch SAD shift check on the camera buffer.
+final class CameraShakeDetector {
+
+    private var prevTiny: CVPixelBuffer?
+    private var curTiny: CVPixelBuffer?
+    private var prevCornerL: [UInt8]?
+    private var prevCornerR: [UInt8]?
+    private var baseline: Double = 0.25
+    private var lastTrigger: Date = .distantPast
+
+    private let tinyW = 320
+    private let tinyH = 180
+    private let threshold: Double = {
+        if let raw = ProcessInfo.processInfo.environment["JUNE_SHAKE_THRESHOLD"], let v = Double(raw) {
+            return v
+        }
+        return 0.85
+    }()
+
+    func feed(pixel: CVPixelBuffer, method: GazeTracker.ShakeMethod, now: Date) -> Double? {
+        let fullW = CVPixelBufferGetWidth(pixel)
+        let fullH = CVPixelBufferGetHeight(pixel)
+        guard fullW >= 160, fullH >= 120 else { return nil }
+
+        let shift: Double?
+        switch method {
+        case .vision:
+            shift = measureVision(pixel: pixel, fullW: fullW, fullH: fullH)
+        case .corner:
+            shift = measureCorner(pixel: pixel, fullW: fullW, fullH: fullH)
+        }
+
+        guard let shift, shift.isFinite else { return nil }
+        let spike = shift - baseline
+        baseline = min(1.5, baseline * 0.85 + shift * 0.15)
+
+        guard shift >= threshold, spike >= 0.65,
+              now.timeIntervalSince(lastTrigger) >= 0.25 else {
+            return nil
+        }
+        lastTrigger = now
+        return shift
+    }
+
+    private func measureVision(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> Double? {
+        if curTiny == nil {
+            CVPixelBufferCreate(nil, tinyW, tinyH, kCVPixelFormatType_32BGRA, nil, &curTiny)
+        }
+        guard let dst = curTiny else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixel, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        if let sBase = CVPixelBufferGetBaseAddress(pixel),
+           let dBase = CVPixelBufferGetBaseAddress(dst) {
+            let sStride = CVPixelBufferGetBytesPerRow(pixel)
+            let dStride = CVPixelBufferGetBytesPerRow(dst)
+            let sPtr = sBase.assumingMemoryBound(to: UInt32.self)
+            let dPtr = dBase.assumingMemoryBound(to: UInt32.self)
+            for y in 0..<tinyH {
+                let sy = (y * fullH) / tinyH
+                let sRow = sPtr + sy * (sStride / 4)
+                let dRow = dPtr + y * (dStride / 4)
+                for x in 0..<tinyW {
+                    let sx = (x * fullW) / tinyW
+                    dRow[x] = sRow[sx]
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(dst, [])
+        CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
+
+        defer {
+            let old = prevTiny
+            prevTiny = dst
+            curTiny = old
+        }
+
+        guard let ref = prevTiny else { return nil }
+        let req = VNTranslationalImageRegistrationRequest(targetedCVPixelBuffer: ref)
+        do {
+            try VNImageRequestHandler(cvPixelBuffer: dst, orientation: .up).perform([req])
+        } catch {
+            return nil
+        }
+        guard let obs = req.results?.first as? VNImageTranslationAlignmentObservation else { return nil }
+        let tx = Double(obs.alignmentTransform.tx) * Double(fullW) / Double(tinyW)
+        let ty = Double(obs.alignmentTransform.ty) * Double(fullH) / Double(tinyH)
+        return hypot(tx, ty)
+    }
+
+    /// ~40-line corner-patch shift check: samples two 28×28 greyscale background
+    /// patches in the top-left and top-right corners (outside the face) and finds
+    /// the integer pixel offset in [-4..4] minimizing SAD against the prior frame.
+    private func measureCorner(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> Double? {
+        let size = 28
+        let padX = max(8, Int(Double(fullW) * 0.04))
+        let padY = max(8, Int(Double(fullH) * 0.06))
+        let rx = max(0, fullW - padX - size)
+        guard padX + size + 5 < fullW, padY + size + 5 < fullH else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixel, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixel, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
+        let stride = CVPixelBufferGetBytesPerRow(pixel)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+
+        func grabPatch(x0: Int, y0: Int) -> [UInt8] {
+            var buf = [UInt8](repeating: 0, count: size * size)
+            for r in 0..<size {
+                let rowOff = (y0 + r) * stride
+                for c in 0..<size {
+                    let o = rowOff + (x0 + c) * 4
+                    let y = (Int(bytes[o]) * 29 + Int(bytes[o + 1]) * 150 + Int(bytes[o + 2]) * 77) >> 8
+                    buf[r * size + c] = UInt8(y)
+                }
+            }
+            return buf
+        }
+
+        let curL = grabPatch(x0: padX, y0: padY)
+        let curR = grabPatch(x0: rx, y0: padY)
+        defer { prevCornerL = curL; prevCornerR = curR }
+        guard let pL = prevCornerL, let pR = prevCornerR else { return nil }
+
+        func bestShift(prev: [UInt8], cur: [UInt8]) -> (dx: Int, dy: Int) {
+            var best = Int.max
+            var bestDx = 0, bestDy = 0
+            let margin = 4
+            for dy in -margin...margin {
+                for dx in -margin...margin {
+                    var sad = 0
+                    for r in margin..<(size - margin) {
+                        for c in margin..<(size - margin) {
+                            sad += abs(Int(prev[(r + dy) * size + (c + dx)]) - Int(cur[r * size + c]))
+                        }
+                    }
+                    if sad < best { best = sad; bestDx = dx; bestDy = dy }
+                }
+            }
+            return (bestDx, bestDy)
+        }
+
+        let sL = bestShift(prev: pL, cur: curL)
+        let sR = bestShift(prev: pR, cur: curR)
+        return hypot(Double(sL.dx + sR.dx) * 0.5, Double(sL.dy + sR.dy) * 0.5)
     }
 }

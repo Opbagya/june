@@ -87,7 +87,7 @@ The eye-tracking setup is a full-screen white canvas with **two automatic tests*
 1. **Test 1 of 2 — 360° eye-extent ring** — a 1.6 s Center settle followed by a 10-second outer perimeter sweep. Keep your head still and trace the ring with only your eyes so JUNE measures your full physical travel.
 2. **Test 2 of 2 — 9 edge & corner circles** — each circle fills a 1.15 s progress arc automatically while you hold your gaze on it.
 
-Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar).
+Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). It also listens for a light **lid/screen tap** by fusing a micro-shake in the camera (`VNTranslationalImageRegistrationRequest` by default, or `JUNE_SHAKE_METHOD=corner` for the 40-line corner-patch check) with a chassis thump in the microphone, pressing whatever Dock icon, button, or tab you are looking at.
 
 The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused.
 
@@ -123,7 +123,7 @@ Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
 ./scripts/run.sh                 # build + launch with timings
 ./scripts/build.sh               # build build/JUNE.app
 
-build/JUNE.app/Contents/MacOS/JUNE --self-test          # 76 checks, no TCC
+build/JUNE.app/Contents/MacOS/JUNE --self-test          # 82 checks, no TCC
 build/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
 build/JUNE.app/Contents/MacOS/JUNE --calibration-demo    # canvas only
 build/JUNE.app/Contents/MacOS/JUNE --gaze-demo           # live dot, saved model

@@ -12,11 +12,45 @@ import CoreMedia
 /// `SFSpeechRecognizer`.
 ///
 /// Audio stays in memory only and is never written to disk or sent off-device.
+/// Detects sharp, short chassis-tap impulses in the live mic stream without
+/// triggering on steady speech. Zero audio is retained.
+final class MicThumpDetector {
+    private var baselineRMS: Double = 0.008
+    private var lastTrigger: Date = .distantPast
+
+    func feed(samples: UnsafePointer<Float>, count: Int, now: Date = Date()) -> Double? {
+        guard count >= 16 else { return nil }
+        var peak: Double = 0
+        var sumSq: Double = 0
+        for i in 0..<count {
+            let v = Double(abs(samples[i]))
+            if v > peak { peak = v }
+            sumSq += v * v
+        }
+        let rms = sqrt(sumSq / Double(count))
+        let ratio = peak / max(0.0025, baselineRMS)
+        let crest = peak / max(0.001, rms)
+
+        // Do not let a tap inflate the ambient baseline.
+        let isImpulse = peak >= 0.032 && ratio >= 5.0 && crest >= 4.0
+        if !isImpulse {
+            baselineRMS = baselineRMS * 0.92 + rms * 0.08
+            return nil
+        }
+        guard now.timeIntervalSince(lastTrigger) >= 0.25 else { return nil }
+        lastTrigger = now
+        return peak
+    }
+}
+
 final class SpeechEngine {
 
     var onPartial: ((String, Date) -> Void)?
     var onFinal: ((String, Date?, Date) -> Void)?
     var onError: ((String) -> Void)?
+    var onMicThump: ((Date, Double) -> Void)?
+
+    private let thump = MicThumpDetector()
 
     /// Installed app names + system place words ("Dustbin", "Trash", etc.),
     /// seeded into the recogniser so proper nouns are not mangled.
@@ -243,7 +277,12 @@ final class SpeechEngine {
         var framesWritten: Int64 = 0
         let sampleRate = targetFormat.sampleRate
 
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+            if let ch = buffer.floatChannelData?[0],
+               let strength = self?.thump.feed(samples: ch, count: Int(buffer.frameLength)) {
+                let now = Date()
+                DispatchQueue.main.async { self?.onMicThump?(now, strength) }
+            }
             let outBuffer: AVAudioPCMBuffer
             if inputFormat == targetFormat {
                 outBuffer = buffer
@@ -378,6 +417,11 @@ final class SpeechEngine {
             return
         }
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            if let ch = buffer.floatChannelData?[0],
+               let strength = self?.thump.feed(samples: ch, count: Int(buffer.frameLength)) {
+                let now = Date()
+                DispatchQueue.main.async { self?.onMicThump?(now, strength) }
+            }
             self?.request?.append(buffer)
         }
         tapInstalled = true

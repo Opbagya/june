@@ -14,6 +14,7 @@ enum SelfTest {
         dictation()
         fuzzy()
         gaze()
+        tap()
         values()
         print("")
         print(failures == 0 ? "PASS \(checks) checks" : "FAIL \(failures)/\(checks) checks")
@@ -325,6 +326,37 @@ enum SelfTest {
             check("patch puts the pupil right of centre", col >= 3 && col <= 5)
             check("patch puts the pupil near the top", row <= 1)
         }
+    }
+
+    private static func tap() {
+        section("tap")
+
+        let mic = MicThumpDetector()
+        // Sustained speech sine-like energy should NOT trigger a thump.
+        var speech = [Float](repeating: 0.04, count: 1024)
+        for i in 0..<speech.count where i % 2 == 1 { speech[i] = -0.04 }
+        check("steady speech does not trigger mic thump",
+              mic.feed(samples: &speech, count: speech.count) == nil)
+
+        // Sharp short lid-tap spike (high crest factor + >5x baseline) MUST trigger.
+        var impulse = [Float](repeating: 0.002, count: 1024)
+        for i in 100..<108 { impulse[i] = 0.22 }
+        check("sharp impulse triggers mic thump",
+              mic.feed(samples: &impulse, count: impulse.count, now: Date().addingTimeInterval(0.4)) != nil)
+
+        // Fusion: requires both mic + camera within 220 ms and enforces 650 ms cooldown.
+        let fusion = TapFusion()
+        let t0 = Date()
+        check("mic alone does not fire", !fusion.recordMic(at: t0, strength: 0.2))
+        check("camera within 100ms confirms tap",
+              fusion.recordCamera(at: t0.addingTimeInterval(0.10), strength: 1.5))
+        check("cooldown blocks double tap at 300ms",
+              !fusion.recordMic(at: t0.addingTimeInterval(0.30), strength: 0.2)
+              && !fusion.recordCamera(at: t0.addingTimeInterval(0.32), strength: 1.5))
+        let t1 = t0.addingTimeInterval(1.0)
+        _ = fusion.recordMic(at: t1, strength: 0.2)
+        check("after cooldown + >220ms skew does not fire",
+              !fusion.recordCamera(at: t1.addingTimeInterval(0.35), strength: 1.5))
     }
 
     private static func values() {

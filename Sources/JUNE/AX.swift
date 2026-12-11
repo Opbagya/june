@@ -231,6 +231,47 @@ enum AX {
         Keys.escape()
         return nil
     }
+
+    // MARK: - Gaze touch
+
+    /// Inspects the accessibility element at a normalized screen-down gaze point
+    /// and presses it when interactive (Dock icon, button, tab, link, menu).
+    static func touchAt(normalizedGaze p: CGPoint) -> String? {
+        guard isTrustedLive(),
+              let screen = NSScreen.main ?? NSScreen.screens.first,
+              let primary = NSScreen.screens.first else { return nil }
+
+        let cgX = screen.frame.minX + p.x * screen.frame.width
+        let cgY = (primary.frame.height - screen.frame.maxY) + p.y * screen.frame.height
+        let system = AXUIElementCreateSystemWide()
+
+        let offsets: [(CGFloat, CGFloat)] = [(0, 0), (0, -16), (0, 16), (-16, 0), (16, 0)]
+        for (dx, dy) in offsets {
+            var hit: AXUIElement?
+            let err = AXUIElementCopyElementAtPosition(system, Float(cgX + dx), Float(cgY + dy), &hit)
+            guard err == .success, let hit else { continue }
+            if let target = interactiveAncestor(of: hit) {
+                let name = title(target)
+                guard press(target) else { continue }
+                return name.isEmpty ? "Touched element" : "Touched \u{00B7} \(name)"
+            }
+        }
+        return nil
+    }
+
+    private static func interactiveAncestor(of element: AXUIElement) -> AXUIElement? {
+        let clickable: Set<String> = [
+            "AXDockItem", "AXButton", "AXLink", "AXMenuItem",
+            "AXMenuBarItem", "AXRadioButton", "AXCheckBox", "AXTab", "AXPopUpButton"
+        ]
+        var cur: AXUIElement? = element
+        for _ in 0..<3 {
+            guard let el = cur else { break }
+            if let r = role(el), clickable.contains(r) { return el }
+            cur = self.element(attr(el, kAXParentAttribute))
+        }
+        return nil
+    }
 }
 
 /// Synthetic keyboard events. Used only where there is no AX action.
