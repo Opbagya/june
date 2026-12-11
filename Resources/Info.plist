@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>JUNE</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.june.app</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>JUNE</string>
+	<key>CFBundleDisplayName</key>
+	<string>JUNE</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>JUNE listens only while it runs. Speech is transcribed on-device and never stored.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>JUNE turns your voice into commands on-device. Nothing is sent to a server.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>JUNE uses the camera only for gaze tracking. No frames are stored.</string>
+</dict>
+</plist>

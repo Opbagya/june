@@ -1,0 +1,352 @@
+import AppKit
+
+/// Four horizontal sweeps with a short pause at each turn: the boustrophedon
+/// from the design brief, kept deliberately simple.
+enum CalibrationPath {
+    static let rows = 4
+    static let marginX: CGFloat = 0.10
+    static let pause: TimeInterval = 0.40
+
+    static func point(at elapsed: TimeInterval, duration: TimeInterval) -> (CGPoint, Double) {
+        let sweep = max(0.1, (duration - pause * Double(rows - 1)) / Double(rows))
+        var t = max(0, min(duration, elapsed))
+        let progress = min(1, max(0, elapsed / duration))
+
+        for row in 0..<rows {
+            let y = 0.22 + CGFloat(row) * 0.185
+            let leftToRight = row % 2 == 0
+
+            if t <= sweep {
+                let p = t / sweep
+                let eased = p * p * (3 - 2 * p)
+                let x = leftToRight
+                    ? marginX + (1 - 2 * marginX) * CGFloat(eased)
+                    : (1 - marginX) - (1 - 2 * marginX) * CGFloat(eased)
+                return (CGPoint(x: x, y: y), progress)
+            }
+            t -= sweep
+
+            if row < rows - 1, t <= pause {
+                let x = leftToRight ? 1 - marginX : marginX
+                return (CGPoint(x: x, y: y), progress)
+            }
+            t -= pause
+        }
+        return (CGPoint(x: 1 - marginX, y: 0.22 + CGFloat(rows - 1) * 0.185), 1)
+    }
+}
+
+final class CalibrationCanvas: NSView {
+
+    var guide: CGPoint?
+    var gaze: CGPoint?
+    var faceFound = true
+    var message: String?
+    var progress: Double = 0
+    var trail: [CGPoint] = []
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    func reset() {
+        guide = nil
+        gaze = nil
+        faceFound = true
+        message = nil
+        progress = 0
+        trail.removeAll()
+        needsDisplay = true
+    }
+
+    func addTrail(_ point: CGPoint) {
+        trail.append(point)
+        if trail.count > 200 { trail.removeFirst(trail.count - 200) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
+
+        drawGuidePath()
+        drawTrail()
+        drawGaze()
+        drawGuideDot()
+        drawChrome()
+    }
+
+    private func place(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x * bounds.width, y: p.y * bounds.height)
+    }
+
+    private func drawGuidePath() {
+        let path = NSBezierPath()
+        path.lineWidth = 1
+        path.lineJoinStyle = .round
+        let steps = 320
+        for i in 0...steps {
+            let t = Double(i) / Double(steps) * 18
+            let p = place(CalibrationPath.point(at: t, duration: 18).0)
+            if i == 0 { path.move(to: p) } else { path.line(to: p) }
+        }
+        NSColor(calibratedWhite: 0.93, alpha: 1).setStroke()
+        path.stroke()
+    }
+
+    private func drawTrail() {
+        guard trail.count > 1 else { return }
+        let path = NSBezierPath()
+        path.lineWidth = 1.5
+        path.lineJoinStyle = .round
+        path.lineCapStyle = .round
+        for (i, point) in trail.enumerated() {
+            let p = place(point)
+            if i == 0 { path.move(to: p) } else { path.line(to: p) }
+        }
+        NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 0.28).setStroke()
+        path.stroke()
+    }
+
+    private func drawGaze() {
+        guard let gaze, faceFound else { return }
+        let center = place(gaze)
+        let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
+
+        accent.withAlphaComponent(0.12).setFill()
+        NSBezierPath(ovalIn: NSRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28)).fill()
+
+        accent.withAlphaComponent(0.30).setFill()
+        NSBezierPath(ovalIn: NSRect(x: center.x - 7, y: center.y - 7, width: 14, height: 14)).fill()
+
+        accent.setFill()
+        NSBezierPath(ovalIn: NSRect(x: center.x - 3, y: center.y - 3, width: 6, height: 6)).fill()
+    }
+
+    private func drawGuideDot() {
+        guard let guide else { return }
+        let center = place(guide)
+        NSColor(calibratedWhite: 0.10, alpha: 1).setFill()
+        NSBezierPath(ovalIn: NSRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10)).fill()
+    }
+
+    private func drawChrome() {
+        if let message {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+
+            let title: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 24, weight: .regular),
+                .foregroundColor: NSColor(calibratedWhite: 0.12, alpha: 1),
+                .paragraphStyle: paragraph
+            ]
+            let subtitle: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: NSColor(calibratedWhite: 0.48, alpha: 1),
+                .paragraphStyle: paragraph
+            ]
+
+            let titleRect = NSRect(x: 0, y: bounds.midY - 54, width: bounds.width, height: 34)
+            (message as NSString).draw(in: titleRect, withAttributes: title)
+
+            let hintRect = NSRect(x: 0, y: bounds.midY - 20, width: bounds.width, height: 18)
+            ("Move only your eyes  \u{00B7}  esc to cancel" as NSString)
+                .draw(in: hintRect, withAttributes: subtitle)
+        } else if !faceFound {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: NSColor(calibratedWhite: 0.55, alpha: 1)
+            ]
+            ("Looking for your eyes\u{2026}" as NSString)
+                .draw(at: NSPoint(x: 24, y: bounds.height - 34), withAttributes: attributes)
+        }
+
+        let barY = bounds.height - 26
+        NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
+        NSRect(x: 0, y: barY, width: bounds.width, height: 2).fill()
+
+        let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
+        accent.setFill()
+        NSRect(x: 0, y: barY, width: bounds.width * CGFloat(progress), height: 2).fill()
+    }
+}
+
+final class CalibrationWindow: NSWindow {
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {
+            onEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+final class CalibrationController {
+
+    private let window: CalibrationWindow
+    private let canvas: CalibrationCanvas
+    private let tracker = GazeTracker()
+    private var timer: Timer?
+    private var startedAt = Date()
+    private var collectingStarted = false
+    private var finished = false
+
+    private let lead: TimeInterval = 2.6
+    private let duration: TimeInterval = 18
+
+    private var onFinish: ((Int) -> Void)?
+    private var onCancel: (() -> Void)?
+    private var onError: ((String) -> Void)?
+    private var parentWindow: NSWindow?
+
+    init() {
+        let screen = NSScreen.main ?? NSScreen.screens[0]
+        canvas = CalibrationCanvas(frame: screen.frame)
+        window = CalibrationWindow(contentRect: screen.frame,
+                                   styleMask: [.borderless],
+                                   backing: .buffered,
+                                   defer: false)
+        window.level = .screenSaver
+        window.isOpaque = true
+        window.backgroundColor = .white
+        window.hasShadow = false
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        window.onEscape = { [weak self] in self?.cancel() }
+    }
+
+    func present(parent: NSWindow?,
+                 onFinish: @escaping (Int) -> Void,
+                 onCancel: @escaping () -> Void,
+                 onError: @escaping (String) -> Void) {
+        self.onFinish = onFinish
+        self.onCancel = onCancel
+        self.onError = onError
+        self.parentWindow = parent
+
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            onError("No screen to calibrate on")
+            return
+        }
+
+        tracker.onGaze = nil
+        tracker.onStatus = nil
+
+        guard tracker.start() else {
+            onError("JUNE needs the camera to calibrate")
+            return
+        }
+
+        // Keep the setup window hidden but alive while the white canvas is up.
+        parent?.orderOut(nil)
+
+        canvas.frame = screen.frame
+        canvas.reset()
+        canvas.message = "Follow the dot with your eyes"
+        window.setFrame(screen.frame, display: true)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        tracker.onGaze = { [weak self] point, found in
+            guard let self else { return }
+            self.canvas.gaze = point
+            self.canvas.faceFound = found
+            if found, let point { self.canvas.addTrail(point) }
+            self.canvas.needsDisplay = true
+        }
+
+        startedAt = Date()
+        collectingStarted = false
+        finished = false
+
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func tick() {
+        guard !finished else { return }
+        let elapsed = Date().timeIntervalSince(startedAt)
+
+        if elapsed < lead {
+            canvas.message = "Follow the dot with your eyes"
+            canvas.progress = 0
+            canvas.needsDisplay = true
+            return
+        }
+
+        let t = elapsed - lead
+        if t >= duration {
+            finish()
+            return
+        }
+
+        canvas.message = nil
+        let (point, progress) = CalibrationPath.point(at: t, duration: duration)
+        canvas.guide = point
+        canvas.progress = progress
+        tracker.setGuide(point)
+
+        if !collectingStarted {
+            collectingStarted = true
+            tracker.beginCollecting()
+        }
+        canvas.needsDisplay = true
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        timer?.invalidate()
+        timer = nil
+
+        let points = tracker.finishCollecting()
+        tracker.stop()
+        tracker.onGaze = nil
+
+        canvas.guide = nil
+        canvas.progress = 1
+        if points >= 40 {
+            canvas.message = "Calibrated \u{00B7} \(points) points"
+        } else {
+            canvas.message = "Not enough data \u{2014} try again"
+        }
+        canvas.needsDisplay = true
+
+        let success = points >= 40
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            guard let self else { return }
+            self.window.orderOut(nil)
+            if success {
+                self.onFinish?(points)
+            } else {
+                self.onCancel?()
+            }
+            if let parent = self.parentWindow {
+                parent.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    private func cancel() {
+        guard !finished else { return }
+        finished = true
+        timer?.invalidate()
+        timer = nil
+        tracker.stop()
+        tracker.onGaze = nil
+        window.orderOut(nil)
+        onCancel?()
+        if let parent = parentWindow {
+            parent.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+}

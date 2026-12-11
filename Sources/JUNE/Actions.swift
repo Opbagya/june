@@ -1,0 +1,282 @@
+import AppKit
+import Foundation
+
+/// Turns parsed intents into things that happen. Everything is synchronous
+/// except launching an app, because the point is that the screen answers you
+/// before you finish the word.
+final class Actions {
+
+    struct Outcome {
+        let message: String
+        let ok: Bool
+
+        init(_ message: String, _ ok: Bool) {
+            self.message = message
+            self.ok = ok
+        }
+    }
+
+    private weak var session: Session?
+    private var apps: [(name: String, url: URL)] = []
+
+    init(session: Session) {
+        self.session = session
+    }
+
+    func perform(_ intent: Intent) -> Outcome {
+        guard let session else { return Outcome("JUNE is shutting down", false) }
+
+        switch intent {
+        case .openApp(let name):
+            guard let url = findApp(name) else {
+                return Outcome("I can't find an app called \(name)", false)
+            }
+            return launch(url)
+
+        case .quitApp(let name):
+            return quitApp(name)
+
+        case .closeWindow:
+            let what = AX.windowTitle()
+            guard AX.closeFocusedWindow() else {
+                return Outcome("Nothing to close", false)
+            }
+            let label = what.isEmpty ? "the window" : "\u{201C}\(what)\u{201D}"
+            return Outcome("Closed \(label)", true)
+
+        case .closeTab(let name):
+            guard AX.isTrusted() else { return permissionOutcome() }
+            if let message = AX.closeTab(matching: name) {
+                session.journal.record("closing that tab") {
+                    Keys.reopenTab() ? "Reopened the tab" : nil
+                }
+                return Outcome(message, true)
+            }
+            return Outcome("I couldn't find that tab", false)
+
+        case .closeAppOrTab(let name):
+            if let running = runningApp(name), Fuzzy.score(name, running.localizedName ?? "") >= 620 {
+                return quit(running)
+            }
+            guard AX.isTrusted() else { return permissionOutcome() }
+            if let message = AX.closeTab(matching: name) {
+                session.journal.record("closing that tab") {
+                    Keys.reopenTab() ? "Reopened the tab" : nil
+                }
+                return Outcome(message, true)
+            }
+            return Outcome("I couldn't find \(name)", false)
+
+        case .clickMenu(let name, let openOnly):
+            guard AX.isTrusted() else { return permissionOutcome() }
+            guard let message = AX.clickMenu(name, openOnly: openOnly) else {
+                return Outcome("I couldn't find that menu item", false)
+            }
+            return Outcome(message, true)
+
+        case .brightnessBy(let delta):
+            return nudgeBrightness(Float(delta))
+        case .brightnessTo(let value):
+            return setBrightness(Float(value))
+        case .volumeBy(let delta):
+            return nudgeVolume(Float(delta))
+        case .volumeTo(let value):
+            return setVolume(Float(value))
+
+        case .adjust(let delta):
+            switch session.lastAdjust {
+            case .brightness: return nudgeBrightness(Float(delta))
+            case .volume:     return nudgeVolume(Float(delta))
+            case .none:       return Outcome("Say a volume or brightness first", false)
+            }
+
+        case .mute(let on):
+            let was = Audio.isMuted
+            Audio.setMuted(on)
+            session.journal.record(on ? "muting" : "unmuting") {
+                Audio.setMuted(was)
+                return was ? "Muted again" : "Unmuted"
+            }
+            return Outcome(on ? "Muted" : "Unmuted", true)
+
+        case .newTab:
+            let ok = Keys.command("t")
+            if ok {
+                session.journal.record("opening a tab") {
+                    Keys.command("w") ? "Closed that new tab" : nil
+                }
+            }
+            return Outcome(ok ? "New tab" : "That app doesn't take new tabs", ok)
+
+        case .switchTab(let next):
+            let ok = next ? Keys.nextTab() : Keys.previousTab()
+            return Outcome(ok ? (next ? "Next tab" : "Previous tab") : "Can't switch tabs here", ok)
+
+        case .dictate(let on):
+            session.dictating = on
+            if on && !AX.isTextTarget() {
+                return Outcome("Dictating \u{2014} no text field is focused", true)
+            }
+            return Outcome(on ? "Dictating" : "Listening", true)
+
+        case .typeText(let text):
+            let message = session.dictation.insert(text, autoSpace: false)
+            return Outcome(message, true)
+
+        case .undo:
+            guard let message = session.journal.undo() else {
+                return Outcome("Nothing to undo", false)
+            }
+            return Outcome(message, true)
+
+        case .lock:
+            return lockScreen()
+
+        case .unknown:
+            return Outcome("I didn't catch that", false)
+        }
+    }
+
+    // MARK: - Apps
+
+    private func loadApps() -> [(name: String, url: URL)] {
+        if !apps.isEmpty { return apps }
+        let fm = FileManager.default
+        var roots = [
+            "/Applications",
+            "/System/Applications",
+            "/System/Applications/Utilities",
+            "/System/Library/CoreServices"
+        ]
+        roots.append(NSHomeDirectory() + "/Applications")
+        roots.append(NSHomeDirectory() + "/Desktop")
+
+        for root in roots {
+            guard let items = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for item in items where item.hasSuffix(".app") {
+                let url = URL(fileURLWithPath: root).appendingPathComponent(item)
+                let name = item.replacingOccurrences(of: ".app", with: "")
+                apps.append((name, url))
+            }
+        }
+        return apps
+    }
+
+    private func findApp(_ query: String) -> URL? {
+        if query.contains("."),
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query) {
+            return url
+        }
+        guard let best = Fuzzy.best(query, in: loadApps(), key: { $0.name }),
+              best.1 >= 300 else { return nil }
+        return best.0.url
+    }
+
+    private func launch(_ url: URL) -> Outcome {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+            if let error {
+                NSLog("JUNE: launch failed \(error.localizedDescription)")
+            }
+        }
+        let name = url.deletingPathExtension().lastPathComponent
+        return Outcome("Opened \(name)", true)
+    }
+
+    private func quitApp(_ name: String) -> Outcome {
+        guard let running = runningApp(name),
+              Fuzzy.score(name, running.localizedName ?? "") >= 500 else {
+            return Outcome("\(name) isn't running", false)
+        }
+        return quit(running)
+    }
+
+    private func runningApp(_ name: String) -> NSRunningApplication? {
+        let candidates = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.bundleURL?.pathExtension == "app"
+        }
+        guard let best = Fuzzy.best(name, in: candidates, key: { $0.localizedName ?? "" }),
+              best.1 >= 300 else { return nil }
+        return best.0
+    }
+
+    private func quit(_ app: NSRunningApplication) -> Outcome {
+        let name = app.localizedName ?? "the app"
+        let url = app.bundleURL
+        app.terminate()
+        if let url {
+            session?.journal.record("quitting \(name)") {
+                let config = NSWorkspace.OpenConfiguration()
+                NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
+                return "Reopened \(name)"
+            }
+        }
+        return Outcome("Quit \(name)", true)
+    }
+
+    // MARK: - Values
+
+    private func nudgeBrightness(_ delta: Float) -> Outcome {
+        guard let current = Display.brightness else {
+            return Outcome("Brightness isn't readable on this display", false)
+        }
+        return writeBrightness(current + delta)
+    }
+
+    private func setBrightness(_ value: Float) -> Outcome {
+        writeBrightness(value)
+    }
+
+    private func writeBrightness(_ target: Float) -> Outcome {
+        let clamped = max(0.02, min(1, target))
+        guard Display.setBrightness(clamped) else {
+            return Outcome("Brightness isn't controllable on this display", false)
+        }
+        session?.lastAdjust = .brightness
+        return Outcome("Brightness \(Int((clamped * 100).rounded()))%", true)
+    }
+
+    private func nudgeVolume(_ delta: Float) -> Outcome {
+        guard let current = Audio.volume else {
+            return Outcome("Volume isn't readable on this output", false)
+        }
+        return writeVolume(current + delta)
+    }
+
+    private func setVolume(_ value: Float) -> Outcome {
+        writeVolume(value)
+    }
+
+    private func writeVolume(_ target: Float) -> Outcome {
+        let clamped = max(0, min(1, target))
+        Audio.setVolume(clamped)
+        session?.lastAdjust = .volume
+        return Outcome("Volume \(Int((clamped * 100).rounded()))%", true)
+    }
+
+    // MARK: - Misc
+
+    private func permissionOutcome() -> Outcome {
+        Outcome("Accessibility permission is off", false)
+    }
+
+    private func lockScreen() -> Outcome {
+        let cgSession = "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
+        let process = Process()
+        if FileManager.default.isExecutableFile(atPath: cgSession) {
+            process.executableURL = URL(fileURLWithPath: cgSession)
+            process.arguments = ["-suspend"]
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e",
+                "tell application \"System Events\" to keystroke \"q\" using {command down, control down}"]
+        }
+        do {
+            try process.run()
+            return Outcome("Locking", true)
+        } catch {
+            return Outcome("Couldn't lock the screen", false)
+        }
+    }
+}

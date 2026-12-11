@@ -1,0 +1,80 @@
+import AppKit
+
+/// `JUNE --hud-demo` shows the pill for a few seconds and exits. Used for
+/// screenshots and checking spacing without touching permissions.
+final class HUDDemoDelegate: NSObject, NSApplicationDelegate {
+    private let hud = HUD()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        hud.show("Closed \u{201C}LinkedIn \u{2014} Feed\u{201D}",
+                 style: .success,
+                 duration: 20,
+                 detail: "238 ms to act  \u{00B7}  stt 191  \u{00B7}  act 12")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 21) {
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+/// `JUNE --calibration-demo` draws the real calibration canvas with a synthetic
+/// gaze trail. No camera, no permissions.
+final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {
+    private var window: CalibrationWindow!
+    private var canvas: CalibrationCanvas!
+    private var timer: Timer?
+    private var startedAt = Date()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+
+        canvas = CalibrationCanvas(frame: screen.frame)
+        window = CalibrationWindow(contentRect: screen.frame,
+                                   styleMask: [.borderless],
+                                   backing: .buffered,
+                                   defer: false)
+        window.level = .screenSaver
+        window.isOpaque = true
+        window.backgroundColor = .white
+        window.hasShadow = false
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        window.onEscape = { NSApp.terminate(nil) }
+
+        canvas.reset()
+        canvas.message = "Follow the dot with your eyes"
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        startedAt = Date()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 16) { NSApp.terminate(nil) }
+    }
+
+    private func tick() {
+        let elapsed = Date().timeIntervalSince(startedAt)
+        let lead: TimeInterval = 2.2
+        let duration: TimeInterval = 10
+
+        if elapsed < lead { return }
+        let t = elapsed - lead
+        if t >= duration { return }
+
+        canvas.message = nil
+        let (point, progress) = CalibrationPath.point(at: t, duration: duration)
+        canvas.guide = point
+        canvas.progress = progress
+        let gaze = CGPoint(x: point.x + sin(t * 2.7) * 0.012 + 0.004,
+                           y: point.y + cos(t * 2.1) * 0.010)
+        canvas.gaze = gaze
+        canvas.faceFound = true
+        canvas.addTrail(gaze)
+        canvas.needsDisplay = true
+    }
+}
