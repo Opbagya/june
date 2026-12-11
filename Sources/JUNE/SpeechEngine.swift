@@ -42,9 +42,10 @@ final class SpeechEngine {
 
     // Modern SpeechAnalyzer state (macOS 26+)
     private var modernStop: (() -> Void)?
-    private var modernFinalize: (() -> Void)?
-    private var skipFinalUpTo: Double = 0
-    private var lastAudioSeconds: Double = 0
+    private var finalizedEnd: Double = 0
+    private var currentStart: Double = 0
+    private var currentEnd: Double = 0
+    private var dispatched: (start: Double, end: Double, text: String)?
 
     private let endpoint: TimeInterval = {
         if let raw = ProcessInfo.processInfo.environment["JUNE_ENDPOINT"], let v = Double(raw) {
@@ -83,8 +84,10 @@ final class SpeechEngine {
         reportedError = false
         lastPartial = ""
         firstPartialAt = nil
-        skipFinalUpTo = 0
-        lastAudioSeconds = 0
+        finalizedEnd = 0
+        currentStart = 0
+        currentEnd = 0
+        dispatched = nil
 
         let forceLegacy = ProcessInfo.processInfo.environment["JUNE_LEGACY_STT"] == "1"
         if #available(macOS 26.0, *), !forceLegacy {
@@ -105,7 +108,6 @@ final class SpeechEngine {
 
         modernStop?()
         modernStop = nil
-        modernFinalize = nil
 
         request?.endAudio()
         task?.cancel()
@@ -168,10 +170,14 @@ final class SpeechEngine {
                         for try await result in transcriber.results {
                             let text = String(result.text.characters)
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                            let startSec = result.range.start.seconds
                             let endSec = result.range.end.seconds
                             let isFinal = result.isFinal
                             await MainActor.run { [weak self] in
-                                self?.handleModern(text: text, isFinal: isFinal, endSeconds: endSec)
+                                self?.handleModern(text: text,
+                                                   isFinal: isFinal,
+                                                   startSeconds: startSec,
+                                                   endSeconds: endSec)
                             }
                         }
                     } catch is CancellationError {
@@ -193,12 +199,6 @@ final class SpeechEngine {
                         return
                     }
                     self.installModernTap(targetFormat: targetFormat, continuation: continuation)
-                    self.modernFinalize = { [weak self] in
-                        guard let self else { return }
-                        let cut = CMTime(seconds: self.lastAudioSeconds,
-                                         preferredTimescale: Int32(targetFormat.sampleRate))
-                        Task { try? await analyzer.finalize(through: cut) }
-                    }
                     self.modernStop = {
                         continuation.finish()
                         resultsTask.cancel()
@@ -214,7 +214,6 @@ final class SpeechEngine {
                     // Fall back seamlessly to SFSpeechRecognizer if SpeechAnalyzer fails.
                     self.usingModern = false
                     self.modernStop = nil
-                    self.modernFinalize = nil
                     if self.tapInstalled {
                         self.audio.inputNode.removeTap(onBus: 0)
                         self.tapInstalled = false
@@ -244,7 +243,7 @@ final class SpeechEngine {
         var framesWritten: Int64 = 0
         let sampleRate = targetFormat.sampleRate
 
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
             let outBuffer: AVAudioPCMBuffer
             if inputFormat == targetFormat {
                 outBuffer = buffer
@@ -271,10 +270,6 @@ final class SpeechEngine {
 
             let start = CMTime(value: framesWritten, timescale: Int32(sampleRate))
             framesWritten += Int64(outBuffer.frameLength)
-            let endSec = Double(framesWritten) / sampleRate
-            DispatchQueue.main.async { [weak self] in
-                self?.lastAudioSeconds = endSec
-            }
             continuation.yield(AnalyzerInput(buffer: outBuffer, bufferStartTime: start))
         }
 
@@ -287,29 +282,77 @@ final class SpeechEngine {
         }
     }
 
-    private func handleModern(text: String, isFinal: Bool, endSeconds: Double) {
+    private func handleModern(text: String,
+                              isFinal: Bool,
+                              startSeconds: Double,
+                              endSeconds: Double) {
         guard running else { return }
-        if endSeconds <= skipFinalUpTo + 0.05 { return }
         let now = Date()
 
         if isFinal {
-            skipFinalUpTo = max(skipFinalUpTo, endSeconds)
+            finalizedEnd = max(finalizedEnd, endSeconds)
+            let remainder = activeTail(of: text, startSeconds: startSeconds)
+            dispatched = nil
             let first = firstPartialAt
             lastPartial = ""
             firstPartialAt = nil
-            if !text.isEmpty {
-                onFinal?(text, first, now)
+            if !remainder.isEmpty {
+                onFinal?(remainder, first, now)
             }
             return
         }
 
-        if text.isEmpty { return }
-        if text != lastPartial {
-            lastPartial = text
+        if endSeconds <= finalizedEnd - 0.05 { return }
+        if let d = dispatched, abs(startSeconds - d.start) >= 0.25 {
+            dispatched = nil
+        }
+
+        let remainder = activeTail(of: text, startSeconds: startSeconds)
+        if remainder.isEmpty { return }
+        currentStart = startSeconds
+        currentEnd = endSeconds
+
+        if remainder != lastPartial {
+            lastPartial = remainder
             lastPartialAt = now
             if firstPartialAt == nil { firstPartialAt = now }
-            onPartial?(text, now)
+            onPartial?(remainder, now)
         }
+    }
+
+    private func activeTail(of raw: String, startSeconds: Double) -> String {
+        guard let d = dispatched, abs(startSeconds - d.start) < 0.25 else {
+            return raw
+        }
+        let dWords = Self.comparableWords(d.text)
+        guard !dWords.isEmpty else { return raw }
+
+        // Walk raw words in order and drop the prefix already acted on.
+        let tokens = raw.split(separator: " ", omittingEmptySubsequences: true)
+        var matched = 0
+        for (idx, tok) in tokens.enumerated() {
+            let clean = tok.lowercased().filter { $0.isLetter || $0.isNumber }
+            if clean.isEmpty { continue }
+            if matched < dWords.count && clean == dWords[matched] {
+                matched += 1
+                if matched == dWords.count {
+                    return tokens[(idx + 1)...].joined(separator: " ")
+                }
+            } else {
+                break
+            }
+        }
+        if matched == dWords.count { return "" }
+        // Same utterance still stabilizing punctuation/casing -> suppress repeat.
+        if Self.comparableWords(raw) == dWords { return "" }
+        return raw
+    }
+
+    private static func comparableWords(_ s: String) -> [String] {
+        s.lowercased()
+            .split(separator: " ")
+            .map { String($0.filter { $0.isLetter || $0.isNumber }) }
+            .filter { !$0.isEmpty }
     }
 
     // MARK: - Legacy SFSpeechRecognizer fallback (macOS 14–15)
@@ -456,11 +499,14 @@ final class SpeechEngine {
             if usingModern {
                 let text = lastPartial
                 let first = firstPartialAt
-                skipFinalUpTo = max(skipFinalUpTo, lastAudioSeconds)
+                if let d = dispatched, abs(currentStart - d.start) < 0.25 {
+                    dispatched = (start: currentStart, end: currentEnd, text: d.text + " " + text)
+                } else {
+                    dispatched = (start: currentStart, end: currentEnd, text: text)
+                }
                 lastPartial = ""
                 firstPartialAt = nil
                 onFinal?(text, first, now)
-                modernFinalize?()
             } else if segmentActive {
                 finishLegacy(lastPartial, at: now)
                 if !audio.isRunning { try? audio.start() }

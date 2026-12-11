@@ -133,7 +133,7 @@ Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
 ./scripts/run.sh                 # build + launch with timings
 ./scripts/build.sh               # build build/JUNE.app
 
-build/JUNE.app/Contents/MacOS/JUNE --self-test          # 73 checks, no TCC
+build/JUNE.app/Contents/MacOS/JUNE --self-test          # 74 checks, no TCC
 build/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
 build/JUNE.app/Contents/MacOS/JUNE --calibration-demo    # canvas only
 build/JUNE.app/Contents/MacOS/JUNE --gaze-demo           # live dot, saved model

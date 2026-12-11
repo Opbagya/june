@@ -164,7 +164,8 @@ enum SelfTest {
         check("prefix", Fuzzy.score("safa", "safari") > 600)
         check("substring", Fuzzy.score("chrome", "google chrome") > 500)
         check("token overlap", Fuzzy.score("code", "visual studio code") > 400)
-        check("typo", Fuzzy.score("safri", "safari") > 100)
+        check("typo", Fuzzy.score("safri", "safari") > 600)
+        check("close app typo", Fuzzy.score("scrip editor", "Script Editor") >= 620)
     }
 
     // MARK: - Values
@@ -223,7 +224,7 @@ enum SelfTest {
 
         check("eye patches and head pose are in the vector",
               GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 154)
-        check("old models are refused", GazeModel.schema == 3)
+        check("old models are refused", GazeModel.schema == 4)
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(40))) == nil)
 

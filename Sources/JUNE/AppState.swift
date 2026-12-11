@@ -23,6 +23,7 @@ final class AppState: ObservableObject {
     @Published var busyCalibrating = false
 
     private var poll: Timer?
+    private var accessibilityPrompted = false
 
     init() {
         calibrated = GazeModelStore.exists
@@ -111,11 +112,17 @@ final class AppState: ObservableObject {
 
     func requestAccessibility() {
         if AX.isTrustedLive() {
+            accessibilityPrompted = false
             refresh()
-        } else {
+        } else if !accessibilityPrompted {
+            // First click: show only Apple's "Open System Settings / Deny"
+            // prompt so both windows don't open at the same time.
+            accessibilityPrompted = true
             _ = AX.isTrusted(prompt: true)
-            // Settings is about to take focus and the user has work to do
-            // there, so this one deliberately does not steal it back.
+        } else {
+            // If macOS suppressed a repeat prompt after Deny, take them
+            // straight to the Accessibility pane so Allow always works.
+            _ = AX.isTrusted(prompt: true)
             SystemSettings.open("Privacy_Accessibility")
         }
     }

@@ -336,15 +336,20 @@ enum Fuzzy {
         if b.hasPrefix(a) { return 820 - min(120, b.count - a.count) }
         if b.contains(a) { return 640 - min(120, b.count - a.count) }
 
+        let d = distance(a, b)
+        let closeMatch = (a.count >= 4 && d <= max(2, a.count / 4))
+            ? max(0, 920 - d * 90)
+            : max(0, 200 - d * 22)
+
         // Token overlap, so "brave browser" beats "browser brave".
         let at = Set(a.split(separator: " "))
         let bt = Set(b.split(separator: " "))
         let overlap = at.intersection(bt)
         if !overlap.isEmpty {
-            return 400 + overlap.count * 60 - min(120, abs(a.count - b.count) * 2)
+            let tokenScore = 400 + overlap.count * 60 - min(120, abs(a.count - b.count) * 2)
+            return max(tokenScore, closeMatch)
         }
-        let d = distance(a, b)
-        return max(0, 200 - d * 22)
+        return closeMatch
     }
 
     static func best<T>(_ needle: String, in items: [T], key: (T) -> String) -> (T, Int)? {

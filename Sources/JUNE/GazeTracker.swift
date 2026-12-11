@@ -35,7 +35,7 @@ enum GazeFeatures {
     static let patchCount = patchWidth * patchHeight
     static let patchOffset = 10
     static let dimension = patchOffset + patchCount * 2
-    static let schema = 3
+    static let schema = 4
 
     /// Enough rows that a 154-column ridge is not fitting noise.
     static let minimumSamples = dimension + 80
@@ -114,7 +114,14 @@ struct GazeModel {
             }
         }
 
-        for i in 1..<d { a[i][i] += ridge }
+        // Columns 1..9 are explicit eye geometry & head pose; 10..153 are 144
+        // correlated patch pixels. Without stronger shrinkage on the patches,
+        // 144 pixels outvote `my` (killing upward gaze) and turn 1 px of
+        // landmark jitter into constant fixation shake.
+        for i in 1..<d {
+            let penalty = i < GazeFeatures.patchOffset ? ridge * 0.35 : ridge * 6.0
+            a[i][i] += penalty
+        }
         a[0][0] = 1
 
         guard let zx = solve(a, bx), let zy = solve(a, by) else { return nil }
@@ -476,11 +483,12 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     }
 
     // MARK: Smoothing
-    /// Median of three, then a light exponential filter. A blink or a lost
-    /// landmark produces an outlier; the median is what keeps the dot still.
+    /// Median of 3 to reject blink outliers, then velocity-adaptive smoothing
+    /// (One-Euro idea): heavy damping when eyes are still so fixation doesn't
+    /// jitter, quick response when jumping across the screen.
     private func smooth(_ p: CGPoint) -> CGPoint {
         recent.append(p)
-        if recent.count > 5 { recent.removeFirst(recent.count - 5) }
+        if recent.count > 3 { recent.removeFirst(recent.count - 3) }
 
         let xs = recent.map { $0.x }.sorted()
         let ys = recent.map { $0.y }.sorted()
@@ -488,7 +496,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let my = ys[ys.count / 2]
 
         if let previous = smoothed {
-            let a: CGFloat = 0.45
+            let dist = hypot(mx - previous.x, my - previous.y)
+            let t = min(1.0, max(0.0, (dist - 0.015) / 0.055))
+            let a: CGFloat = 0.09 + (0.55 - 0.09) * t
             let next = CGPoint(x: previous.x + (mx - previous.x) * a,
                                y: previous.y + (my - previous.y) * a)
             smoothed = next
@@ -781,12 +791,12 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         guard bw >= 6, bh >= 3 else { return nil }
         let openness = bh / bw
 
-        // Inner band: the corners and the lash line are dark too, and would
-        // drag the centroid upward and outward.
-        let x0 = max(0, Int(minX + bw * 0.18))
-        let x1 = min(frame.width - 1, Int(maxX - bw * 0.18))
-        let y0 = max(0, Int(minY + bh * 0.15))
-        let y1 = min(frame.height - 1, Int(maxY - bh * 0.20))
+        // Inner horizontal band excludes the corners, while keeping nearly all
+        // of the vertical height (top 4% margin only) so upward gaze isn't clipped.
+        let x0 = max(0, Int(minX + bw * 0.16))
+        let x1 = min(frame.width - 1, Int(maxX - bw * 0.16))
+        let y0 = max(0, Int(minY + bh * 0.10))
+        let y1 = min(frame.height - 1, Int(maxY - bh * 0.04))
         guard x1 > x0 + 2, y1 > y0 + 1 else { return nil }
 
         var values: [Double] = []

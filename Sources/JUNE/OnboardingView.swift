@@ -142,15 +142,10 @@ struct OnboardingView: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(JColor.accent)
             }
-        case .unknown:
-            // macOS has not been asked yet: asking is the right verb.
+        case .unknown, .denied:
+            // Show "Allow" whenever a permission is not yet on; if enabled in
+            // System Settings it flips live to "On", otherwise stays "Allow".
             Button("Allow") { request(kind) }
-                .buttonStyle(QuietButtonStyle())
-        case .denied:
-            // Already answered, or macOS has no prompt of its own. "Open" is
-            // honest about what the click does, and it never claims to be
-            // ungranted when it is.
-            Button("Open") { request(kind) }
                 .buttonStyle(QuietButtonStyle())
         }
     }
