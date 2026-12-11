@@ -45,6 +45,8 @@ final class CalibrationCanvas: NSView {
     var faceFound = true
     var message: String?
     var note: String?
+    var stats: String?
+    var provisional = false
     var progress: Double = 0
     var trail: [CGPoint] = []
 
@@ -57,6 +59,8 @@ final class CalibrationCanvas: NSView {
         faceFound = true
         message = nil
         note = nil
+        stats = nil
+        provisional = false
         progress = 0
         trail.removeAll()
         needsDisplay = true
@@ -115,6 +119,21 @@ final class CalibrationCanvas: NSView {
         let center = place(gaze)
         let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
 
+        // Hollow while the mapping is still a guess, solid once it is the
+        // fitted model. The shape says which one you are looking at.
+        if provisional {
+            let ring = NSBezierPath(ovalIn: NSRect(x: center.x - 11, y: center.y - 11,
+                                                   width: 22, height: 22))
+            ring.lineWidth = 2
+            accent.withAlphaComponent(0.60).setStroke()
+            ring.stroke()
+
+            accent.withAlphaComponent(0.85).setFill()
+            NSBezierPath(ovalIn: NSRect(x: center.x - 2, y: center.y - 2,
+                                        width: 4, height: 4)).fill()
+            return
+        }
+
         accent.withAlphaComponent(0.12).setFill()
         NSBezierPath(ovalIn: NSRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28)).fill()
 
@@ -167,6 +186,14 @@ final class CalibrationCanvas: NSView {
             }
         }
 
+        if let stats {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular),
+                .foregroundColor: NSColor(calibratedWhite: 0.62, alpha: 1)
+            ]
+            (stats as NSString).draw(at: NSPoint(x: 24, y: 20), withAttributes: attributes)
+        }
+
         let barY = bounds.height - 26
         NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
         NSRect(x: 0, y: barY, width: bounds.width, height: 2).fill()
@@ -211,6 +238,7 @@ final class CalibrationController {
     private var parentWindow: NSWindow?
     private var eyesSeenAt: Date?
     private var lastFitError: Double = 1
+    private var seenTotal = 0
 
     init() {
         let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -274,10 +302,21 @@ final class CalibrationController {
             self?.lastFitError = rms
         }
 
+        tracker.onCounters = { [weak self] faces, eyes, total in
+            guard let self else { return }
+            self.seenTotal += eyes
+            self.canvas.stats = String(
+                format: "camera %.0f/s  \u{00B7}  face %.0f/s  \u{00B7}  eyes %.0f/s  \u{00B7}  %d frames",
+                Double(total) * 2, Double(faces) * 2, Double(eyes) * 2, self.seenTotal)
+            self.canvas.needsDisplay = true
+        }
+
         startedAt = Date()
         collectingStarted = false
         finished = false
         eyesSeenAt = nil
+        seenTotal = 0
+        canvas.provisional = true
 
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.tick()
@@ -334,12 +373,14 @@ final class CalibrationController {
         tracker.stop()
         tracker.onGaze = nil
         tracker.onFit = nil
+        tracker.onCounters = nil
 
         lastFitError = result.rms
         let percent = Int((result.rms * 100).rounded())
 
         canvas.guide = nil
         canvas.note = nil
+        canvas.provisional = false
         canvas.progress = 1
         if result.ok {
             canvas.message = "Calibrated \u{00B7} \(percent)% average error"

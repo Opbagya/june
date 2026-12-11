@@ -45,7 +45,8 @@ struct GazeModel {
     /// hand the model to whichever column has the biggest numbers.
     ///
     /// Returns the model and the RMS error in screen units (0–1).
-    static func fit(_ samples: [GazeSample]) -> (model: GazeModel, rms: Double)? {
+    static func fit(_ samples: [GazeSample],
+                    lambda: Double = 0.6) -> (model: GazeModel, rms: Double)? {
         guard samples.count >= 120 else { return nil }
         let d = dimension
         for s in samples where s.features.count != d { return nil }
@@ -86,7 +87,6 @@ struct GazeModel {
             }
         }
 
-        let lambda = 0.6
         for i in 1..<d { a[i][i] += lambda }
         a[0][0] = 1
 
@@ -208,6 +208,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     var onGaze: ((CGPoint?, Bool) -> Void)?
     var onStatus: ((String) -> Void)?
     var onFit: ((Double) -> Void)?
+    /// Frames with a face, frames with usable eyes, frames at all. Feeds the
+    /// live counter on the canvas, so a silent failure is visible.
+    var onCounters: ((Int, Int, Int) -> Void)?
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
@@ -219,6 +222,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var smoothed: CGPoint?
     private var recent: [CGPoint] = []
     private var frames = 0
+    private var seenWindow = 0
+    private var faceWindow = 0
+    private var totalWindow = 0
+    private var lastEmit = Date.distantPast
     private(set) var running = false
 
     private let debug = ProcessInfo.processInfo.environment["JUNE_GAZE_DEBUG"] != nil
@@ -244,9 +251,11 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
 
         session.beginConfiguration()
-        // 720p, not 480p: at 480p an eye is about 8 px tall and no pupil
-        // estimate survives that. Frames are still discarded immediately.
-        session.sessionPreset = .hd1280x720
+        // 480p by default: it is what the first working build used, and an
+        // eye is still ~35×12 px, plenty for a dark-blob centroid. Override
+        // with JUNE_GAZE_PRESET=high for 720p.
+        let requested = ProcessInfo.processInfo.environment["JUNE_GAZE_PRESET"]
+        session.sessionPreset = requested == "high" ? .hd1280x720 : .medium
         if session.canAddInput(input) { session.addInput(input) }
 
         let output = AVCaptureVideoDataOutput()
@@ -288,7 +297,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     func finishCollecting() -> (frames: Int, rms: Double, ok: Bool) {
         queue.sync {
             collecting = false
-            guard samples.count >= 240 else { return (samples.count, 1, false) }
+            guard samples.count >= 180 else { return (samples.count, 1, false) }
             guard let fit = GazeModel.fit(samples) else { return (samples.count, 1, false) }
             model = fit.model
             let ok = fit.rms <= 0.13
@@ -322,8 +331,14 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             $1.boundingBox.width * $1.boundingBox.height
         }
 
-        guard let face = faces.first,
-              let features = Self.features(face, pixel: pixel) else {
+        totalWindow += 1
+        if faces.first != nil { faceWindow += 1 }
+
+        let features = faces.first.flatMap { Self.features($0, pixel: pixel) }
+        if features != nil { seenWindow += 1 }
+        emitCounters()
+
+        guard let features else {
             DispatchQueue.main.async { self.onGaze?(nil, false) }
             return
         }
@@ -332,10 +347,11 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
         if collecting {
             samples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
-            // Refit every so often so the dot appears only once the mapping
-            // actually works, instead of showing a face-follower in the meantime.
-            if samples.count >= 300, samples.count % 60 == 0,
-               let fit = GazeModel.fit(samples) {
+            // A provisional fit after roughly one and a half rows, so the dot
+            // shows up while there is still time to react to it. Heavier
+            // penalty than the final fit, because half the range is unseen.
+            if samples.count >= 100, samples.count % 25 == 0,
+               let fit = GazeModel.fit(samples, lambda: 4.0) {
                 model = fit.model
                 DispatchQueue.main.async { self.onFit?(fit.rms) }
             }
@@ -356,8 +372,25 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         DispatchQueue.main.async { self.onGaze?(point, true) }
     }
 
-    // MARK: Smoothing
+    // MARK: Counters
 
+    /// Twice a second: how many frames the camera delivered, and how many had
+    /// usable eyes in them. This is the difference between "the tracker is
+    /// broken" and "the camera never delivered a frame".
+    private func emitCounters() {
+        let now = Date()
+        guard now.timeIntervalSince(lastEmit) >= 0.5 else { return }
+        lastEmit = now
+        let faces = faceWindow
+        let eyes = seenWindow
+        let total = totalWindow
+        faceWindow = 0
+        seenWindow = 0
+        totalWindow = 0
+        DispatchQueue.main.async { self.onCounters?(faces, eyes, total) }
+    }
+
+    // MARK: Smoothing
     /// Median of three, then a light exponential filter. A blink or a lost
     /// landmark produces an outlier; the median is what keeps the dot still.
     private func smooth(_ p: CGPoint) -> CGPoint {
@@ -543,7 +576,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let high = rest.reduce(0, +) / Double(max(1, rest.count))
 
         // Washed out, closed, or no dark blob: no usable pupil.
-        guard high - low >= 0.07 else { return nil }
+        guard high - low >= 0.05 else { return nil }
 
         let cut = low + (high - low) * 0.45
         var sx = 0.0

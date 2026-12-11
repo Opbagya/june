@@ -99,8 +99,10 @@ plus a quality figure in `UserDefaults` (about 250 bytes). Calibration ends
 with the average error as a percentage of the screen; above 13% it is rejected
 rather than saved. A stale model is discarded on upgrade.
 
-Camera frames are read in place at 720p, 18 fps, and dropped. Nothing is
-copied out, encoded, written or sent.
+Camera frames are read in place at 480p, ~18 fps, and dropped. Nothing is
+copied out, encoded, written or sent. `JUNE_GAZE_PRESET=high` switches to
+720p for comparison; 480p is the default because it is measurably lighter and,
+in use, no less accurate.
 
 Run `JUNE --gaze-demo` to see the saved model tracking live, full screen,
 without collecting anything.

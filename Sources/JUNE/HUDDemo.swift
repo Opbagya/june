@@ -47,12 +47,13 @@ final class GazeDemoDelegate: NSObject, NSApplicationDelegate {
         canvas.reset()
         canvas.message = GazeModelStore.exists
             ? "Move your eyes around the screen"
-            : "Calibrate first \u{2014} esc to close"
+            : "No model yet \u{2014} calibrate in Setup"
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        guard GazeModelStore.exists else { return }
-
+        // The camera runs even without a model: the counter is the proof that
+        // frames and eyes are arriving, which is a different question from
+        // whether the mapping is any good.
         tracker.onGaze = { [weak self] point, found in
             guard let self else { return }
             self.canvas.gaze = point
@@ -60,6 +61,14 @@ final class GazeDemoDelegate: NSObject, NSApplicationDelegate {
             if let point { self.canvas.addTrail(point) }
             self.canvas.needsDisplay = true
         }
+
+        tracker.onCounters = { [weak self] faces, eyes, total in
+            self?.canvas.stats = String(
+                format: "camera %.0f/s  \u{00B7}  face %.0f/s  \u{00B7}  eyes %.0f/s",
+                Double(total) * 2, Double(faces) * 2, Double(eyes) * 2)
+            self?.canvas.needsDisplay = true
+        }
+
         guard tracker.start() else {
             canvas.message = "Camera access is off"
             canvas.needsDisplay = true
@@ -129,6 +138,9 @@ final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {
                            y: point.y + cos(t * 2.1) * 0.010)
         canvas.gaze = gaze
         canvas.faceFound = true
+        canvas.provisional = t < duration * 0.40
+        canvas.stats = String(format: "eyes 17/s  \u{00B7}  %d frames  \u{00B7}  camera 19/s",
+                              Int(t * 19))
         canvas.addTrail(gaze)
         canvas.needsDisplay = true
     }

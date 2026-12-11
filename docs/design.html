@@ -144,12 +144,13 @@
   <a href="#macos"><span class="n">12</span>What macOS demands</a>
   <a href="#build"><span class="n">13</span>Build order</a>
   <a href="#open"><span class="n">14</span>Open decisions</a>
+  <a href="#log"><span class="n">15</span>Revision log<span class="new">NEW</span></a>
 </aside>
 
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.3 <span class="sep">/</span> 11 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.4 <span class="sep">/</span> 11 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1296,9 +1297,51 @@
   </div>
 </section>
 
+<!-- ============ 15 ============ -->
+<section id="log">
+  <h2><span class="num">15</span>Revision log — what changed, and what we cancelled</h2>
+  <p>Everything below was written after the first build was actually used. Where a method was abandoned it is marked <strong>cancelled</strong> and left visible, so the reason is not lost. The newest entry wins.</p>
+
+  <h3>15.1 · Gaze model — the first version tracked the head, not the eyes</h3>
+  <p><strong>Cancelled:</strong> a 12-feature linear model over absolute image coordinates — pupil position, face-box centre, eye width, and yaw/pitch/roll <em>in degrees</em> — solved with an unstandardised ridge penalty. Degrees are ~1000× larger than the 0–1 coordinates, so the fit was effectively <span class="k">gaze = f(head rotation)</span>, and absolute coordinates moved with the face. Moving the head moved the dot; moving the eyes did not.</p>
+  <p><strong>Cancelled:</strong> Vision's pupil landmarks as the primary signal. They are frequently absent, and when present they arrive in face-relative space, so they cannot separate eye movement from head movement.</p>
+  <p><strong>Now:</strong> the iris is found as the darkest weighted blob inside each eye's landmark box, with the corners and lash line masked out. Features are <em>pupil-in-eye only</em>: <span class="k">mx, my, mx², my², mx·my, right−left, blink ratio</span>. The ridge fit runs on standardised columns, so no column can dominate. Head position and head rotation are absent by construction.</p>
+
+  <h3>15.2 · The inverted vertical axis</h3>
+  <p><strong>The bug:</strong> Vision reports landmark y with the origin at the bottom-left; the calibration canvas is flipped, with y running down. The pre-fit fallback mapped one to the other without negating, so looking up drew the dot lower.</p>
+  <p><strong>Now:</strong> one conversion, at the feature step, <span class="k">my = 1 − pupilY</span>. A synthetic eye is drawn into a 200×100 buffer in the self-test and the pupil must come back high when the disc is high. If the row direction flips again, that check fails.</p>
+
+  <h3>15.3 · When the live dot appears</h3>
+  <p><strong>Cancelled:</strong> showing a dot from the first frame via a crude fallback. It was a face-follower wearing the costume of a gaze dot.</p>
+  <p><strong>Cancelled:</strong> waiting for 300 samples before the first provisional fit. At 18 fps that is 16.7 of an 18-second sweep — the dot arrived as the calibration ended. In practice the canvas showed only the guide dot, which read as "calibration did not work".</p>
+  <p><strong>Now:</strong> a provisional fit at 100 samples, refitted every 25, drawn as a <em>hollow ring</em>. The final fit draws a solid dot. Shape says which one you are looking at.</p>
+
+  <h3>15.4 · Camera resolution — 480p, not 720p</h3>
+  <p><strong>Cancelled:</strong> the move to 720p. It was meant to give the pupil more pixels; on the machine it was tried on, tracking got <em>worse</em>, not better, and the cost went up.</p>
+  <p><strong>Now:</strong> 480p is the default, and <span class="k">JUNE_GAZE_PRESET=high</span> opts into 720p for comparison. This should only move again with a measurement attached.</p>
+
+  <h3>15.5 · Permission buttons</h3>
+  <p><strong>Cancelled:</strong> a second button label, "Open Settings", for a permission macOS had denied. Two labels for one action is one label too many.</p>
+  <p><strong>Now:</strong> every ungranted row says <strong>Allow</strong>. Accessibility still opens the Settings pane, because macOS has no prompt of its own for it — but the button does not change its name to explain that.</p>
+
+  <h3>15.6 · A calibration that can be wrong, and says so</h3>
+  <p><strong>Now:</strong> the sweep ends with the average error as a percentage of the screen. Above 13% the model is refused rather than saved, and the canvas says so. A schema number bumps on days like today, which discards older models instead of loading them into a new feature layout.</p>
+
+  <div class="warn">
+    <span class="lbl">Ad-hoc signing and permissions</span>
+    The bundle is signed ad-hoc, so every rebuild changes its code signature and macOS may drop the privacy grants with it. If the setup window suddenly asks for everything again after a build, that is this, not a bug in the app.
+  </div>
+
+  <h3>15.7 · On-screen evidence</h3>
+  <p><strong>Now:</strong> the calibration canvas prints a live counter, <span class="k">eyes 15/s · 168 frames · camera 19/s</span>. It is the difference between "the tracker is broken" and "the camera never delivered a frame", and it is the first thing to read when something looks wrong.</p>
+
+  <h3>15.8 · Icons</h3>
+  <p><strong>Now:</strong> six vector directions live in <span class="k">docs/icons/concepts.html</span> — winged J, gothic arch, eye with wings, wing seal, seraph mark, wing cursor — drawn in the same paper-and-ink world as the setup window, each shown at 224, 56, 32 and 16 px. None are in the bundle yet; the bundle still has no <span class="k">AppIcon.icns</span>, which is why Finder shows a blank tile.</p>
+</section>
+
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.3 · 11 Dec 2026<br>
-  v0.2 added the serpentine calibration · <b>v0.3 adds hands-free voice-first control, the latency budget and the coverage map</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.4 · 11 Dec 2026<br>
+  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · <b>v0.4 adds the revision log, the corrected gaze model and the 480p decision</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

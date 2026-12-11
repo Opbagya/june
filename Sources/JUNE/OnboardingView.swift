@@ -142,10 +142,10 @@ struct OnboardingView: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(JColor.accent)
             }
-        case .denied:
-            Button("Open Settings") { request(kind) }
-                .buttonStyle(QuietButtonStyle())
-        case .unknown:
+        default:
+            // Always "Allow". For Accessibility the system has no prompt of
+            // its own, so pressing it opens the right pane in Settings — the
+            // label should not change just because macOS needs a second step.
             Button("Allow") { request(kind) }
                 .buttonStyle(QuietButtonStyle())
         }
