@@ -33,14 +33,13 @@ final class AppState: ObservableObject {
     }
 
     var canStart: Bool {
-        microphone == .granted && speech == .granted && accessibility == .granted
+        microphone == .granted && speech == .granted
     }
 
     var missing: [String] {
         var names: [String] = []
         if microphone != .granted { names.append("Microphone") }
         if speech != .granted { names.append("Speech") }
-        if accessibility != .granted { names.append("Accessibility") }
         return names
     }
 

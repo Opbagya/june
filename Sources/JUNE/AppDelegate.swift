@@ -64,7 +64,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showSetup()
             if state.microphone != .granted { state.requestMicrophone() }
             else if state.speech != .granted { state.requestSpeech() }
-            else if state.accessibility != .granted { state.requestAccessibility() }
             return
         }
 
@@ -76,8 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startGazeIfReady()
         onboarding?.window?.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
-        session.say("JUNE is running \u{2014} try \u{201C}open Safari\u{201D}",
-                    style: .success, hold: 3)
+        if state.accessibility == .granted {
+            session.say("JUNE is running \u{2014} try \u{201C}open Brave Browser\u{201D}",
+                        style: .success, hold: 3)
+        } else {
+            session.say("JUNE is running \u{2014} enable Accessibility for clicking",
+                        style: .info, hold: 3.2)
+        }
         updateStatusItem()
     }
 

@@ -70,6 +70,7 @@ final class CalibrationCanvas: NSView {
     var testLabel: String?
     var message: String?
     var submessage: String?
+    var actionHint: String?
     var note: String?
     var stats: String?
     var provisional = false
@@ -96,6 +97,7 @@ final class CalibrationCanvas: NSView {
         testLabel = nil
         message = nil
         submessage = nil
+        actionHint = nil
         note = nil
         stats = nil
         provisional = false
@@ -107,7 +109,9 @@ final class CalibrationCanvas: NSView {
 
     func addTrail(_ point: CGPoint) {
         trail.append(point)
-        if trail.count > 200 { trail.removeFirst(trail.count - 200) }
+        // Short comet tail (~1 s) so it helps verify motion without cluttering
+        // targets in Test 2.
+        if trail.count > 20 { trail.removeFirst(trail.count - 20) }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -192,16 +196,18 @@ final class CalibrationCanvas: NSView {
 
     private func drawTrail() {
         guard trail.count > 1 else { return }
-        let path = NSBezierPath()
-        path.lineWidth = 1.5
-        path.lineJoinStyle = .round
-        path.lineCapStyle = .round
-        for (i, point) in trail.enumerated() {
-            let p = place(point)
-            if i == 0 { path.move(to: p) } else { path.line(to: p) }
+        let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
+        let n = trail.count
+        for i in 1..<n {
+            let t = Double(i) / Double(n - 1)
+            let seg = NSBezierPath()
+            seg.lineWidth = 1.4
+            seg.lineCapStyle = .round
+            seg.move(to: place(trail[i - 1]))
+            seg.line(to: place(trail[i]))
+            accent.withAlphaComponent(0.03 + 0.27 * t * t).setStroke()
+            seg.stroke()
         }
-        NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 0.28).setStroke()
-        path.stroke()
     }
 
     private func drawGaze() {
@@ -431,24 +437,35 @@ final class CalibrationCanvas: NSView {
             .paragraphStyle: paragraph
         ]
         let subtitleAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
-            .foregroundColor: NSColor(calibratedWhite: 0.45, alpha: 1),
+            .font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
+            .foregroundColor: NSColor(calibratedWhite: 0.42, alpha: 1),
+            .paragraphStyle: paragraph
+        ]
+        let actionAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1),
             .paragraphStyle: paragraph
         ]
 
         if let message {
-            let y = showRollCounter ? bounds.height * 0.30 : (guide != nil ? bounds.height * 0.24 : bounds.midY - 54)
+            let y = showRollCounter ? bounds.height * 0.27 : (guide != nil ? bounds.height * 0.23 : bounds.midY - 72)
             if let testLabel {
                 let badgeRect = NSRect(x: 0, y: y - 24, width: bounds.width, height: 18)
                 (testLabel as NSString).draw(in: badgeRect, withAttributes: labelAttrs)
             }
 
-            let titleRect = NSRect(x: 0, y: y, width: bounds.width, height: 32)
+            let titleRect = NSRect(x: 40, y: y, width: bounds.width - 80, height: 32)
             (message as NSString).draw(in: titleRect, withAttributes: titleAttrs)
 
             let sub = submessage ?? "esc to cancel"
-            let hintRect = NSRect(x: 0, y: y + 32, width: bounds.width, height: 22)
+            let boxW = min(640, bounds.width - 120)
+            let hintRect = NSRect(x: (bounds.width - boxW) / 2, y: y + 36, width: boxW, height: 52)
             (sub as NSString).draw(in: hintRect, withAttributes: subtitleAttrs)
+
+            if let actionHint {
+                let actRect = NSRect(x: 40, y: y + 92, width: bounds.width - 80, height: 22)
+                (actionHint as NSString).draw(in: actRect, withAttributes: actionAttrs)
+            }
         }
 
         let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}"
@@ -508,9 +525,10 @@ final class CalibrationWindow: NSWindow {
 final class CalibrationController {
 
     private enum Stage {
-        case waitingForEyes
+        case waitingEnterTest1
         case centerSettle
         case freeEyeRoll
+        case waitingEnterTest2
         case targetReach(Int)
     }
 
@@ -518,12 +536,12 @@ final class CalibrationController {
     private let canvas: CalibrationCanvas
     private let tracker = GazeTracker()
 
-    private var stage: Stage = .waitingForEyes
+    private var stage: Stage = .waitingEnterTest1
     private var timer: Timer?
     private var stageStartedAt = Date()
     private var lastTickAt = Date()
 
-    private let centerDuration: TimeInterval = 1.6
+    private let centerDuration: TimeInterval = 1.2
     private let rollDuration: TimeInterval = 15.0
     private let reachHoldRequired: TimeInterval = 0.45
 
@@ -555,7 +573,7 @@ final class CalibrationController {
         window.isReleasedWhenClosed = false
         window.contentView = canvas
         window.onEscape = { [weak self] in self?.cancel() }
-        window.onConfirm = { [weak self] in self?.manualReachFallback() }
+        window.onConfirm = { [weak self] in self?.handleEnterOrSpace() }
         window.onTogglePreview = { [weak self] in
             guard let self else { return }
             self.canvas.showDebugPreview.toggle()
@@ -588,7 +606,7 @@ final class CalibrationController {
         parent?.orderOut(nil)
 
         test2Targets = CalibrationPath.buildTwentyTargets()
-        stage = .waitingForEyes
+        stage = .waitingEnterTest1
         stageStartedAt = Date()
         lastTickAt = Date()
         centerLocked = false
@@ -606,8 +624,9 @@ final class CalibrationController {
         canvas.provisional = true
         canvas.testLabel = "Test 1 of 2"
         canvas.guide = CalibrationPath.center.point
-        canvas.message = "Look at the Center circle"
-        canvas.submessage = "Finding your eyes \u{00B7} starts automatically"
+        canvas.message = "Roll your eyes in 5 slow circles"
+        canvas.submessage = "Keep your head still, facing the camera. Roll your eyes deeply to all sides \u{2014} even outside the screen (measures your eyes\u{2019} outmost range)."
+        canvas.actionHint = "Look at the Center dot and press Enter to start"
 
         window.setFrame(screen.frame, display: true)
         window.makeKeyAndOrderFront(nil)
@@ -655,14 +674,8 @@ final class CalibrationController {
         let elapsed = now.timeIntervalSince(stageStartedAt)
 
         switch stage {
-        case .waitingForEyes:
+        case .waitingEnterTest1:
             if eyesSeen {
-                stage = .centerSettle
-                stageStartedAt = now
-                canvas.testLabel = "Test 1 of 2"
-                canvas.guide = CalibrationPath.center.point
-                canvas.message = "Look straight at the Center circle"
-                canvas.submessage = "Keep your head facing the screen \u{00B7} starts automatically"
                 canvas.note = nil
             } else {
                 canvas.note = elapsed > 4.5
@@ -674,13 +687,14 @@ final class CalibrationController {
             let p = min(1, elapsed / centerDuration)
             canvas.dwellFraction = p
             canvas.progress = 0.04 * p
-            if elapsed >= centerDuration * 0.70, !centerLocked {
+            if elapsed >= centerDuration * 0.65, !centerLocked {
                 centerLocked = true
                 tracker.lockCenterFromRecent()
             }
             if elapsed >= centerDuration {
                 canvas.dwellFraction = 0
                 canvas.guide = nil
+                canvas.actionHint = nil
                 canvas.showRollCounter = true
                 canvas.rollProgress = 0
                 stage = .freeEyeRoll
@@ -698,9 +712,18 @@ final class CalibrationController {
             if p >= 1.0 {
                 tracker.setRollingEnvelope(false)
                 canvas.showRollCounter = false
-                canvas.showTargets = true
-                enterTargetStep(0)
+                canvas.trail.removeAll()
+                stage = .waitingEnterTest2
+                stageStartedAt = now
+                canvas.testLabel = "Done (5/5) \u{00B7} Test 2 of 2"
+                canvas.guide = nil
+                canvas.message = "Test 1 done \u{00B7} Ready to try the targets"
+                canvas.submessage = "Next, 20 circles will appear around the edges and across the screen. Just look at each circle with your eyes until it turns green."
+                canvas.actionHint = "Press Enter to start Test 2"
             }
+
+        case .waitingEnterTest2:
+            break
 
         case .targetReach(let idx):
             guard idx < test2Targets.count else { finish(); return }
@@ -774,9 +797,36 @@ final class CalibrationController {
         }
     }
 
-    private func manualReachFallback() {
-        guard !finished, case .targetReach(let idx) = stage, !confirmingCircle else { return }
-        commitTarget(idx)
+    private func handleEnterOrSpace() {
+        guard !finished else { return }
+        switch stage {
+        case .waitingEnterTest1:
+            guard eyesSeen else {
+                canvas.note = "No eyes detected yet \u{2014} face the camera with good light"
+                canvas.needsDisplay = true
+                return
+            }
+            stage = .centerSettle
+            stageStartedAt = Date()
+            canvas.testLabel = "Test 1 of 2"
+            canvas.guide = CalibrationPath.center.point
+            canvas.message = "Hold steady on the Center dot"
+            canvas.submessage = "Locking straight-ahead baseline\u{2026}"
+            canvas.actionHint = nil
+            canvas.note = nil
+
+        case .waitingEnterTest2:
+            canvas.trail.removeAll()
+            canvas.showTargets = true
+            canvas.actionHint = nil
+            enterTargetStep(0)
+
+        case .targetReach(let idx) where !confirmingCircle:
+            commitTarget(idx)
+
+        default:
+            break
+        }
     }
 
     private func enterTargetStep(_ idx: Int) {
@@ -793,6 +843,7 @@ final class CalibrationController {
         canvas.testLabel = "Test 2 of 2"
         canvas.message = "Look at \(target.name)"
         canvas.submessage = "Target \(idx + 1) of \(test2Targets.count) \u{00B7} turns green when your gaze reaches it"
+        canvas.actionHint = nil
         canvas.note = nil
     }
 

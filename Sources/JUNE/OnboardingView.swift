@@ -215,6 +215,10 @@ struct OnboardingView: View {
                     Text("Needs \(state.missing.joined(separator: ", "))")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(JColor.secondary)
+                } else if state.accessibility != .granted {
+                    Text("Accessibility off \u{00B7} click & close limited")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(JColor.muted)
                 }
             }
         }

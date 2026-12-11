@@ -11,9 +11,11 @@ cp ".build/release/JUNE" "$APP/Contents/MacOS/JUNE"
 cp "Resources/Info.plist" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-# Ad-hoc signature. TCC remembers the app by path + signature, so keep running
-# this same bundle instead of copying it around.
-codesign --force --deep --sign - --identifier com.june.app "$APP" >/dev/null 2>&1 \
+# Ad-hoc signature with a stable identifier-only designated requirement so
+# macOS Accessibility permissions are tied to com.june.app instead of each
+# build's changing cdhash.
+codesign --force --deep --sign - --identifier com.june.app -r='designated => identifier "com.june.app"' "$APP" >/dev/null 2>&1 \
+  || codesign --force --deep --sign - --identifier com.june.app "$APP" >/dev/null 2>&1 \
   || codesign --force --sign - "$APP" >/dev/null 2>&1 \
   || echo "warning: ad-hoc codesign failed"
 

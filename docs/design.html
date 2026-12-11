@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.16 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.17 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1426,11 +1426,21 @@
     <li><strong>Test 2 of 2 — 20 Gaze-Verified Targets:</strong> starts with the 9 compass edge/corner/center anchors; immediately refits <span class="k">GazeModel</span> after Target 9, then presents 11 randomized targets spread across all <strong>4 screen quarters</strong> (20 total). Each circle turns pine green when your gaze reaches it.</li>
     <li><strong>Start JUNE feedback:</strong> clicking <em>Start JUNE</em> while a permission is still missing now explains which permission is needed in the HUD and triggers that row's prompt instead of silently ignoring clicks.</li>
   </ul>
+  <h3>15.22 · <span class="k">new-base-v2</span> tagged; Start JUNE unblocked; Enter-to-start pauses &amp; short comet trail</h3>
+  <p><strong>Baseline tagged:</strong> commit <span class="k">7cdbc0e</span> (which calibrated cleanly at 10% error across 199 frames) is tagged <span class="k">new-base-v2</span> on GitHub.</p>
+  <p><strong>Why Accessibility stayed stuck even when toggled ON:</strong> ad-hoc signing without a fixed requirement sets <span class="k">designated => cdhash H"..."</span>, so every rebuild changed the CDHash. Even after toggling JUNE ON in System Settings, macOS TCC kept trusting an older build's CDHash while rejecting the new binary.</p>
+  <p><strong>Cancelled (v0.17):</strong> auto-starting Test 1 and Test 2 immediately without giving the user time to read, keeping a 200-point (~11 s) solid trail that cluttered Test 2 targets, and blocking <em>Start JUNE</em> completely when Accessibility was untrusted.</p>
+  <p><strong>Now (new default):</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Stable code requirement + non-blocking Start JUNE:</strong> <span class="k">scripts/build.sh</span> signs with <span class="k">-r='designated => identifier "com.june.app"'</span> so TCC ties trust to the bundle ID across rebuilds. <span class="k">Start JUNE</span> now enables as soon as Microphone &amp; Speech are ON (showing a quiet note when Accessibility is off, so app launching, values, and live gaze always work).</li>
+    <li><strong>Read-first Enter gates:</strong> Test 1 shows plain-English instructions and waits for <strong>Enter</strong> before running the 1.2 s Center lock and 5 slow eye loops (<span class="k">1/5 → 5/5</span>). After 5/5 finishes, it shows <em>Test 1 done</em> and waits for <strong>Enter</strong> again while explaining Test 2 in plain English.</li>
+    <li><strong>Short fading comet trail:</strong> capped at 20 points (~1.1 s) fading smoothly from <span class="k">0.03</span> to <span class="k">0.30</span> alpha, and cleared between Test 1 and Test 2.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.16 · 12 Dec 2026<br>
-  v0.2–v0.15 covered voice-first control, HUD unslopping, SpeechAnalyzer, live desktop gaze, lid-tap touch, and <span class="k">eye-tracking-v1</span> · <b>v0.16 ships Eye Tracking v2: free 5× eye roll, balanced Left/Right envelope, and 20 edge + quadrant targets</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.17 · 12 Dec 2026<br>
+  v0.2–v0.16 covered voice-first control, HUD unslopping, SpeechAnalyzer, live gaze, lid-tap touch, <span class="k">eye-tracking-v1</span>, and <span class="k">new-base-v2</span> · <b>v0.17 fixes the ad-hoc Accessibility CDHash trap, unblocks Start JUNE, adds Enter-to-start reading pauses, and trims the gaze trail</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>
