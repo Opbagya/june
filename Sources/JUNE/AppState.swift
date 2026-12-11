@@ -18,6 +18,7 @@ final class AppState: ObservableObject {
 
     @Published var calibrated = false
     @Published var calibrationPoints = 0
+    @Published var calibrationError: Double = 0
     @Published var running = false
     @Published var busyCalibrating = false
 
@@ -25,7 +26,8 @@ final class AppState: ObservableObject {
 
     init() {
         calibrated = GazeModelStore.exists
-        calibrationPoints = GazeModelStore.pointCount
+        calibrationPoints = GazeModelStore.frameCount
+        calibrationError = GazeModelStore.error
         refresh()
     }
 

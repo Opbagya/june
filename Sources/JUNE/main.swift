@@ -24,6 +24,13 @@ if arguments.contains("--calibration-demo") {
     app.run()
 }
 
+// Live gaze from the saved model, full screen.
+if arguments.contains("--gaze-demo") {
+    let demo = GazeDemoDelegate()
+    app.delegate = demo
+    app.run()
+}
+
 let delegate = AppDelegate()
 app.delegate = delegate
 app.run()

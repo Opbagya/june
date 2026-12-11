@@ -4,7 +4,7 @@ import AppKit
 /// from the design brief, kept deliberately simple.
 enum CalibrationPath {
     static let rows = 4
-    static let marginX: CGFloat = 0.10
+    static let marginX: CGFloat = 0.08
     static let pause: TimeInterval = 0.40
 
     static func point(at elapsed: TimeInterval, duration: TimeInterval) -> (CGPoint, Double) {
@@ -13,7 +13,9 @@ enum CalibrationPath {
         let progress = min(1, max(0, elapsed / duration))
 
         for row in 0..<rows {
-            let y = 0.22 + CGFloat(row) * 0.185
+            // Deliberately wide: the middle of the range is interpolated, so
+            // the ends have to be honest.
+            let y = 0.16 + CGFloat(row) * 0.2267
             let leftToRight = row % 2 == 0
 
             if t <= sweep {
@@ -32,7 +34,7 @@ enum CalibrationPath {
             }
             t -= pause
         }
-        return (CGPoint(x: 1 - marginX, y: 0.22 + CGFloat(rows - 1) * 0.185), 1)
+        return (CGPoint(x: 1 - marginX, y: 0.16 + CGFloat(rows - 1) * 0.2267), 1)
     }
 }
 
@@ -42,6 +44,7 @@ final class CalibrationCanvas: NSView {
     var gaze: CGPoint?
     var faceFound = true
     var message: String?
+    var note: String?
     var progress: Double = 0
     var trail: [CGPoint] = []
 
@@ -53,6 +56,7 @@ final class CalibrationCanvas: NSView {
         gaze = nil
         faceFound = true
         message = nil
+        note = nil
         progress = 0
         trail.removeAll()
         needsDisplay = true
@@ -150,13 +154,17 @@ final class CalibrationCanvas: NSView {
             let hintRect = NSRect(x: 0, y: bounds.midY - 20, width: bounds.width, height: 18)
             ("Move only your eyes  \u{00B7}  esc to cancel" as NSString)
                 .draw(in: hintRect, withAttributes: subtitle)
-        } else if !faceFound {
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: NSColor(calibratedWhite: 0.55, alpha: 1)
-            ]
-            ("Looking for your eyes\u{2026}" as NSString)
-                .draw(at: NSPoint(x: 24, y: bounds.height - 34), withAttributes: attributes)
+        } else {
+            let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}"
+                              : (gaze == nil ? "Eyes found \u{00B7} learning your range" : nil))
+            if let hint {
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                    .foregroundColor: NSColor(calibratedWhite: 0.55, alpha: 1)
+                ]
+                (hint as NSString).draw(at: NSPoint(x: 24, y: bounds.height - 34),
+                                        withAttributes: attributes)
+            }
         }
 
         let barY = bounds.height - 26
@@ -197,10 +205,12 @@ final class CalibrationController {
     private let lead: TimeInterval = 2.6
     private let duration: TimeInterval = 18
 
-    private var onFinish: ((Int) -> Void)?
+    private var onFinish: ((Int, Double) -> Void)?
     private var onCancel: (() -> Void)?
     private var onError: ((String) -> Void)?
     private var parentWindow: NSWindow?
+    private var eyesSeenAt: Date?
+    private var lastFitError: Double = 1
 
     init() {
         let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -220,7 +230,7 @@ final class CalibrationController {
     }
 
     func present(parent: NSWindow?,
-                 onFinish: @escaping (Int) -> Void,
+                 onFinish: @escaping (Int, Double) -> Void,
                  onCancel: @escaping () -> Void,
                  onError: @escaping (String) -> Void) {
         self.onFinish = onFinish
@@ -253,15 +263,21 @@ final class CalibrationController {
 
         tracker.onGaze = { [weak self] point, found in
             guard let self else { return }
+            if found { self.eyesSeenAt = Date() }
             self.canvas.gaze = point
             self.canvas.faceFound = found
-            if found, let point { self.canvas.addTrail(point) }
+            if let point { self.canvas.addTrail(point) }
             self.canvas.needsDisplay = true
+        }
+
+        tracker.onFit = { [weak self] rms in
+            self?.lastFitError = rms
         }
 
         startedAt = Date()
         collectingStarted = false
         finished = false
+        eyesSeenAt = nil
 
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.tick()
@@ -273,6 +289,14 @@ final class CalibrationController {
     private func tick() {
         guard !finished else { return }
         let elapsed = Date().timeIntervalSince(startedAt)
+
+        if eyesSeenAt == nil {
+            canvas.note = elapsed > 5.5
+                ? "No eyes yet \u{2014} sit in front of the camera, face lit"
+                : "Looking for your eyes\u{2026}"
+        } else {
+            canvas.note = nil
+        }
 
         if elapsed < lead {
             canvas.message = "Follow the dot with your eyes"
@@ -306,25 +330,32 @@ final class CalibrationController {
         timer?.invalidate()
         timer = nil
 
-        let points = tracker.finishCollecting()
+        let result = tracker.finishCollecting()
         tracker.stop()
         tracker.onGaze = nil
+        tracker.onFit = nil
+
+        lastFitError = result.rms
+        let percent = Int((result.rms * 100).rounded())
 
         canvas.guide = nil
+        canvas.note = nil
         canvas.progress = 1
-        if points >= 40 {
-            canvas.message = "Calibrated \u{00B7} \(points) points"
-        } else {
+        if result.ok {
+            canvas.message = "Calibrated \u{00B7} \(percent)% average error"
+        } else if result.frames < 240 {
             canvas.message = "Not enough data \u{2014} try again"
+        } else {
+            canvas.message = "That didn\u{2019}t line up \u{2014} try again"
         }
         canvas.needsDisplay = true
 
-        let success = points >= 40
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+        let success = result.ok
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
             guard let self else { return }
             self.window.orderOut(nil)
             if success {
-                self.onFinish?(points)
+                self.onFinish?(result.frames, result.rms)
             } else {
                 self.onCancel?()
             }

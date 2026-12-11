@@ -1,12 +1,30 @@
 import AVFoundation
 import Vision
 import CoreGraphics
+import CoreVideo
 import Foundation
 
-/// A 12-number linear model from face landmarks to a screen point. About 200
-/// bytes on disk; no images, no video, no audio.
+// MARK: - Model
+
+/// One calibration frame: what the eyes were doing, and where the dot was.
+struct GazeSample {
+    var features: [Double]
+    var x: Double
+    var y: Double
+}
+
+/// A small linear model from *pupil-in-eye* geometry to a screen point.
+///
+/// Only eye-relative numbers go in (pupil position inside the eye, blink
+/// ratio, the two eyes' separation). Face position and head rotation are
+/// deliberately excluded: with them, the fit learns "where is the head"
+/// instead of "where are the eyes", which is exactly the bug this replaces.
 struct GazeModel {
-    static let dimension = 12
+
+    /// 1, mx, my, mx², my², mx·my, right−left, openness.
+    static let dimension = 8
+    static let schema = 2
+
     let wx: [Double]
     let wy: [Double]
 
@@ -21,249 +39,86 @@ struct GazeModel {
         guard x.isFinite, y.isFinite else { return nil }
         return CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
     }
-}
 
-enum GazeModelStore {
-    private static let keyX = "june.gaze.wx"
-    private static let keyY = "june.gaze.wy"
-    private static let keyN = "june.gaze.points"
+    /// Ridge fit on standardised features. Standardising matters: raw degrees
+    /// and raw 0–1 coordinates in one matrix make the penalty meaningless and
+    /// hand the model to whichever column has the biggest numbers.
+    ///
+    /// Returns the model and the RMS error in screen units (0–1).
+    static func fit(_ samples: [GazeSample]) -> (model: GazeModel, rms: Double)? {
+        guard samples.count >= 120 else { return nil }
+        let d = dimension
+        for s in samples where s.features.count != d { return nil }
 
-    static var exists: Bool {
-        UserDefaults.standard.array(forKey: keyX) != nil
-    }
+        var mean = [Double](repeating: 0, count: d)
+        for s in samples { for i in 0..<d { mean[i] += s.features[i] } }
+        for i in 0..<d { mean[i] /= Double(samples.count) }
 
-    static var pointCount: Int {
-        UserDefaults.standard.integer(forKey: keyN)
-    }
-
-    static func load() -> GazeModel? {
-        guard let x = UserDefaults.standard.array(forKey: keyX) as? [Double],
-              let y = UserDefaults.standard.array(forKey: keyY) as? [Double],
-              x.count == GazeModel.dimension, y.count == GazeModel.dimension else {
-            return nil
-        }
-        return GazeModel(wx: x, wy: y)
-    }
-
-    static func save(_ model: GazeModel, points: Int) {
-        UserDefaults.standard.set(model.wx, forKey: keyX)
-        UserDefaults.standard.set(model.wy, forKey: keyY)
-        UserDefaults.standard.set(points, forKey: keyN)
-    }
-
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: keyX)
-        UserDefaults.standard.removeObject(forKey: keyY)
-        UserDefaults.standard.removeObject(forKey: keyN)
-    }
-}
-
-/// Low-resolution camera frames in, a coarse screen point out. Frames are
-/// processed and dropped; nothing is encoded or written.
-final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-
-    var onGaze: ((CGPoint?, Bool) -> Void)?
-    var onStatus: ((String) -> Void)?
-
-    private let session = AVCaptureSession()
-    private let processing = DispatchQueue(label: "com.june.gaze")
-    private var lastProcessed = Date.distantPast
-    private var model: GazeModel?
-    private var collecting = false
-    private var samples: [(features: [Double], x: Double, y: Double)] = []
-    private var guide = CGPoint.zero
-    private(set) var running = false
-
-    override init() {
-        model = GazeModelStore.load()
-        super.init()
-    }
-
-    // MARK: - Camera
-
-    @discardableResult
-    func start() -> Bool {
-        guard !running else { return true }
-        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
-            onStatus?("Camera access is off")
-            return false
-        }
-        guard let device = AVCaptureDevice.default(for: .video),
-              let input = try? AVCaptureDeviceInput(device: device) else {
-            onStatus?("No camera available")
-            return false
-        }
-
-        session.beginConfiguration()
-        session.sessionPreset = .medium
-        if session.canAddInput(input) { session.addInput(input) }
-
-        let output = AVCaptureVideoDataOutput()
-        output.alwaysDiscardsLateVideoFrames = true
-        output.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
-        ]
-        output.setSampleBufferDelegate(self, queue: processing)
-        if session.canAddOutput(output) { session.addOutput(output) }
-        session.commitConfiguration()
-
-        session.startRunning()
-        running = true
-        return true
-    }
-
-    func stop() {
-        guard running else { return }
-        session.stopRunning()
-        running = false
-    }
-
-    // MARK: - Calibration collection
-
-    func setGuide(_ point: CGPoint) {
-        processing.async { self.guide = point }
-    }
-
-    func beginCollecting() {
-        processing.async {
-            self.samples.removeAll(keepingCapacity: true)
-            self.collecting = true
-        }
-    }
-
-    /// Fits the mapping and returns how many frames were used.
-    func finishCollecting() -> Int {
-        processing.sync {
-            collecting = false
-            guard samples.count >= 40 else { return samples.count }
-            fit()
-            return samples.count
-        }
-    }
-
-    // MARK: - Capture
-
-    func captureOutput(_ output: AVCaptureOutput,
-                       didOutput sampleBuffer: CMSampleBuffer,
-                       from connection: AVCaptureConnection) {
-        let now = Date()
-        guard now.timeIntervalSince(lastProcessed) >= 1.0 / 15.0 else { return }
-        lastProcessed = now
-        guard let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-
-        let request = VNDetectFaceLandmarksRequest()
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixel, orientation: .up, options: [:])
-        do {
-            try handler.perform([request])
-        } catch {
-            return
-        }
-
-        guard let face = request.results?.first,
-              let features = Self.features(from: face) else {
-            DispatchQueue.main.async { self.onGaze?(nil, false) }
-            return
-        }
-
-        if collecting {
-            samples.append((features, Double(guide.x), Double(guide.y)))
-            if samples.count > 4000 { collecting = false }
-        }
-
-        let point = model?.point(features) ?? Self.roughPoint(features)
-        DispatchQueue.main.async { self.onGaze?(point, true) }
-    }
-
-    // MARK: - Features
-
-    private static func features(from face: VNFaceObservation) -> [Double]? {
-        guard let landmarks = face.landmarks,
-              let leftEye = landmarks.leftEye,
-              let rightEye = landmarks.rightEye else { return nil }
-
-        let box = face.boundingBox
-        guard box.width > 0.04, box.height > 0.04 else { return nil }
-
-        guard let leftPupil = regionCenter(landmarks.leftPupil),
-              let rightPupil = regionCenter(landmarks.rightPupil),
-              let leftCenter = regionCenter(leftEye),
-              let rightCenter = regionCenter(rightEye) else { return nil }
-
-        func absolute(_ p: CGPoint) -> CGPoint {
-            CGPoint(x: box.minX + p.x * box.width,
-                    y: box.minY + p.y * box.height)
-        }
-
-        let lp = absolute(leftPupil)
-        let rp = absolute(rightPupil)
-        let le = absolute(leftCenter)
-        let re = absolute(rightCenter)
-        let mid = CGPoint(x: (le.x + re.x) / 2, y: (le.y + re.y) / 2)
-
-        let eyeWidth = max(0.0001, abs(re.x - le.x))
-        let eyeHeight = max(0.0001, abs(re.y - le.y))
-        let yaw = face.yaw?.doubleValue ?? 0
-        let pitch = face.pitch?.doubleValue ?? 0
-        let roll = face.roll?.doubleValue ?? 0
-
-        return [
-            1,
-            Double(lp.x), Double(lp.y),
-            Double(rp.x), Double(rp.y),
-            Double(mid.x), Double(mid.y),
-            Double(eyeWidth), Double(eyeHeight),
-            yaw, pitch, roll
-        ]
-    }
-
-    private static func regionCenter(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
-        guard let region, region.pointCount > 0 else { return nil }
-        let points = region.normalizedPoints
-        var x = 0.0
-        var y = 0.0
-        for i in 0..<region.pointCount {
-            x += Double(points[i].x)
-            y += Double(points[i].y)
-        }
-        return CGPoint(x: x / Double(region.pointCount), y: y / Double(region.pointCount))
-    }
-
-    /// Coarse feedback before a model exists, so the white canvas has a dot.
-    private static func roughPoint(_ f: [Double]) -> CGPoint {
-        let midX = f[5]
-        let midY = f[6]
-        let x = 0.5 + (0.5 - midX) * 2.2
-        let y = 0.5 + (midY - 0.5) * 2.2
-        return CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
-    }
-
-    // MARK: - Fit
-
-    private func fit() {
-        let d = GazeModel.dimension
-        var ata = [[Double]](repeating: [Double](repeating: 0, count: d), count: d)
-        var xtx = [Double](repeating: 0, count: d)
-        var yty = [Double](repeating: 0, count: d)
-
-        for sample in samples {
-            let f = sample.features
+        var sd = [Double](repeating: 0, count: d)
+        for s in samples {
             for i in 0..<d {
-                let fi = f[i]
-                for j in 0..<d { ata[i][j] += fi * f[j] }
-                xtx[i] += fi * sample.x
-                yty[i] += fi * sample.y
+                let v = s.features[i] - mean[i]
+                sd[i] += v * v
+            }
+        }
+        for i in 0..<d { sd[i] = max(1e-6, sqrt(sd[i] / Double(samples.count))) }
+
+        var yMeanX = 0.0
+        var yMeanY = 0.0
+        for s in samples {
+            yMeanX += s.x
+            yMeanY += s.y
+        }
+        yMeanX /= Double(samples.count)
+        yMeanY /= Double(samples.count)
+
+        var a = [[Double]](repeating: [Double](repeating: 0, count: d), count: d)
+        var bx = [Double](repeating: 0, count: d)
+        var by = [Double](repeating: 0, count: d)
+
+        for s in samples {
+            var z = [Double](repeating: 0, count: d)
+            for i in 1..<d { z[i] = (s.features[i] - mean[i]) / sd[i] }
+            for i in 1..<d where z[i] != 0 {
+                for j in 1..<d where z[j] != 0 { a[i][j] += z[i] * z[j] }
+                bx[i] += z[i] * (s.x - yMeanX)
+                by[i] += z[i] * (s.y - yMeanY)
             }
         }
 
-        // Ridge keeps a nearly singular design matrix from exploding.
-        for i in 0..<d { ata[i][i] += 0.8 }
+        let lambda = 0.6
+        for i in 1..<d { a[i][i] += lambda }
+        a[0][0] = 1
 
-        guard let wx = Self.solve(ata, xtx), let wy = Self.solve(ata, yty) else { return }
+        guard let zx = solve(a, bx), let zy = solve(a, by) else { return nil }
+
+        var wx = [Double](repeating: 0, count: d)
+        var wy = [Double](repeating: 0, count: d)
+        for i in 1..<d {
+            wx[i] = zx[i] / sd[i]
+            wy[i] = zy[i] / sd[i]
+        }
+
+        var cx = yMeanX
+        var cy = yMeanY
+        for i in 1..<d {
+            cx -= wx[i] * mean[i]
+            cy -= wy[i] * mean[i]
+        }
+        wx[0] = cx
+        wy[0] = cy
+
         let model = GazeModel(wx: wx, wy: wy)
-        self.model = model
-        GazeModelStore.save(model, points: samples.count)
+
+        var err = 0.0
+        for s in samples {
+            guard let p = model.point(s.features) else { return nil }
+            err += (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y)
+        }
+        return (model, sqrt(err / Double(samples.count)))
     }
 
+    /// Gaussian elimination with partial pivoting.
     private static func solve(_ a0: [[Double]], _ b0: [Double]) -> [Double]? {
         var a = a0
         var b = b0
@@ -289,5 +144,422 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             }
         }
         return b.allSatisfy { $0.isFinite } ? b : nil
+    }
+}
+
+// MARK: - Store
+
+enum GazeModelStore {
+    private static let keySchema = "june.gaze.schema"
+    private static let keyX = "june.gaze.wx"
+    private static let keyY = "june.gaze.wy"
+    private static let keyN = "june.gaze.frames"
+    private static let keyError = "june.gaze.error"
+
+    static var exists: Bool {
+        guard UserDefaults.standard.integer(forKey: keySchema) == GazeModel.schema else {
+            return false
+        }
+        guard let x = UserDefaults.standard.array(forKey: keyX) as? [Double],
+              let y = UserDefaults.standard.array(forKey: keyY) as? [Double] else {
+            return false
+        }
+        return x.count == GazeModel.dimension && y.count == GazeModel.dimension
+    }
+
+    static var frameCount: Int {
+        exists ? UserDefaults.standard.integer(forKey: keyN) : 0
+    }
+
+    static var error: Double {
+        exists ? UserDefaults.standard.double(forKey: keyError) : 0
+    }
+
+    static func load() -> GazeModel? {
+        guard exists,
+              let x = UserDefaults.standard.array(forKey: keyX) as? [Double],
+              let y = UserDefaults.standard.array(forKey: keyY) as? [Double] else {
+            return nil
+        }
+        return GazeModel(wx: x, wy: y)
+    }
+
+    static func save(_ model: GazeModel, frames: Int, error: Double) {
+        UserDefaults.standard.set(GazeModel.schema, forKey: keySchema)
+        UserDefaults.standard.set(model.wx, forKey: keyX)
+        UserDefaults.standard.set(model.wy, forKey: keyY)
+        UserDefaults.standard.set(frames, forKey: keyN)
+        UserDefaults.standard.set(error, forKey: keyError)
+    }
+
+    static func clear() {
+        for key in [keySchema, keyX, keyY, keyN, keyError] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+}
+
+// MARK: - Tracker
+
+/// Low-resolution camera frames in, a coarse screen point out. Frames are
+/// read in place and dropped; nothing is copied out or written.
+final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+
+    var onGaze: ((CGPoint?, Bool) -> Void)?
+    var onStatus: ((String) -> Void)?
+    var onFit: ((Double) -> Void)?
+
+    private let session = AVCaptureSession()
+    private let queue = DispatchQueue(label: "com.june.gaze")
+    private var lastProcessed = Date.distantPast
+    private var model: GazeModel?
+    private var samples: [GazeSample] = []
+    private var collecting = false
+    private var guide = CGPoint(x: 0.5, y: 0.5)
+    private var smoothed: CGPoint?
+    private var recent: [CGPoint] = []
+    private var frames = 0
+    private(set) var running = false
+
+    private let debug = ProcessInfo.processInfo.environment["JUNE_GAZE_DEBUG"] != nil
+
+    override init() {
+        model = GazeModelStore.load()
+        super.init()
+    }
+
+    // MARK: Camera
+
+    @discardableResult
+    func start() -> Bool {
+        guard !running else { return true }
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            onStatus?("Camera access is off")
+            return false
+        }
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device) else {
+            onStatus?("No camera available")
+            return false
+        }
+
+        session.beginConfiguration()
+        // 720p, not 480p: at 480p an eye is about 8 px tall and no pupil
+        // estimate survives that. Frames are still discarded immediately.
+        session.sessionPreset = .hd1280x720
+        if session.canAddInput(input) { session.addInput(input) }
+
+        let output = AVCaptureVideoDataOutput()
+        output.alwaysDiscardsLateVideoFrames = true
+        output.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+        ]
+        output.setSampleBufferDelegate(self, queue: queue)
+        if session.canAddOutput(output) { session.addOutput(output) }
+
+        session.commitConfiguration()
+        session.startRunning()
+        running = true
+        return true
+    }
+
+    func stop() {
+        guard running else { return }
+        session.stopRunning()
+        running = false
+    }
+
+    // MARK: Calibration
+
+    func setGuide(_ point: CGPoint) {
+        queue.async { self.guide = point }
+    }
+
+    func beginCollecting() {
+        queue.async {
+            self.samples.removeAll(keepingCapacity: true)
+            self.collecting = true
+            self.model = nil
+            self.smoothed = nil
+            self.recent.removeAll()
+        }
+    }
+
+    func finishCollecting() -> (frames: Int, rms: Double, ok: Bool) {
+        queue.sync {
+            collecting = false
+            guard samples.count >= 240 else { return (samples.count, 1, false) }
+            guard let fit = GazeModel.fit(samples) else { return (samples.count, 1, false) }
+            model = fit.model
+            let ok = fit.rms <= 0.13
+            if ok {
+                GazeModelStore.save(fit.model, frames: samples.count, error: fit.rms)
+            }
+            return (samples.count, fit.rms, ok)
+        }
+    }
+
+    // MARK: Capture
+
+    func captureOutput(_ output: AVCaptureOutput,
+                       didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        let now = Date()
+        guard now.timeIntervalSince(lastProcessed) >= 1.0 / 18.0 else { return }
+        lastProcessed = now
+        guard let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        let request = VNDetectFaceLandmarksRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixel, orientation: .up)
+        do {
+            try handler.perform([request])
+        } catch {
+            return
+        }
+
+        let faces = (request.results ?? []).sorted {
+            $0.boundingBox.width * $0.boundingBox.height >
+            $1.boundingBox.width * $1.boundingBox.height
+        }
+
+        guard let face = faces.first,
+              let features = Self.features(face, pixel: pixel) else {
+            DispatchQueue.main.async { self.onGaze?(nil, false) }
+            return
+        }
+
+        frames += 1
+
+        if collecting {
+            samples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
+            // Refit every so often so the dot appears only once the mapping
+            // actually works, instead of showing a face-follower in the meantime.
+            if samples.count >= 300, samples.count % 60 == 0,
+               let fit = GazeModel.fit(samples) {
+                model = fit.model
+                DispatchQueue.main.async { self.onFit?(fit.rms) }
+            }
+        }
+
+        guard let raw = model?.point(features) else {
+            DispatchQueue.main.async { self.onGaze?(nil, true) }
+            return
+        }
+
+        let point = smooth(raw)
+
+        if debug, frames % 30 == 0 {
+            let f = features.map { String(format: "%.2f", $0) }
+            NSLog("JUNE gaze %@ -> %.3f, %.3f", f.joined(separator: " "), point.x, point.y)
+        }
+
+        DispatchQueue.main.async { self.onGaze?(point, true) }
+    }
+
+    // MARK: Smoothing
+
+    /// Median of three, then a light exponential filter. A blink or a lost
+    /// landmark produces an outlier; the median is what keeps the dot still.
+    private func smooth(_ p: CGPoint) -> CGPoint {
+        recent.append(p)
+        if recent.count > 5 { recent.removeFirst(recent.count - 5) }
+
+        let xs = recent.map { $0.x }.sorted()
+        let ys = recent.map { $0.y }.sorted()
+        let mx = xs[xs.count / 2]
+        let my = ys[ys.count / 2]
+
+        if let previous = smoothed {
+            let a: CGFloat = 0.45
+            let next = CGPoint(x: previous.x + (mx - previous.x) * a,
+                               y: previous.y + (my - previous.y) * a)
+            smoothed = next
+            return next
+        }
+        smoothed = CGPoint(x: mx, y: my)
+        return CGPoint(x: mx, y: my)
+    }
+
+    // MARK: Features
+
+    /// Test hook: run the pupil finder on a supplied buffer, so the row
+    /// direction can be checked without a camera.
+    static func pupilCentre(points: [CGPoint],
+                            pixel: CVPixelBuffer) -> (x: Double, y: Double, open: Double)? {
+        CVPixelBufferLockBaseAddress(pixel, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixel, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
+        let frame = Frame(bytes: base.assumingMemoryBound(to: UInt8.self),
+                          stride: CVPixelBufferGetBytesPerRow(pixel),
+                          width: CVPixelBufferGetWidth(pixel),
+                          height: CVPixelBufferGetHeight(pixel))
+        return pupil(in: points, frame: frame)
+    }
+
+    private struct Frame {
+        let bytes: UnsafePointer<UInt8>
+        let stride: Int
+        let width: Int
+        let height: Int
+
+        func luma(x: Int, y: Int) -> Double {
+            let o = y * stride + x * 4
+            let b = Double(bytes[o])
+            let g = Double(bytes[o + 1])
+            let r = Double(bytes[o + 2])
+            return (0.114 * b + 0.587 * g + 0.299 * r) / 255
+        }
+    }
+
+    private static func features(_ face: VNFaceObservation, pixel: CVPixelBuffer) -> [Double]? {
+        guard let landmarks = face.landmarks,
+              let leftEye = landmarks.leftEye,
+              let rightEye = landmarks.rightEye else { return nil }
+
+        let size = CGSize(width: CVPixelBufferGetWidth(pixel),
+                          height: CVPixelBufferGetHeight(pixel))
+
+        let leftPoints = leftEye.pointsInImage(imageSize: size)
+        let rightPoints = rightEye.pointsInImage(imageSize: size)
+        guard leftPoints.count >= 4, rightPoints.count >= 4 else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixel, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixel, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
+
+        let frame = Frame(bytes: base.assumingMemoryBound(to: UInt8.self),
+                          stride: CVPixelBufferGetBytesPerRow(pixel),
+                          width: Int(size.width),
+                          height: Int(size.height))
+
+        guard let leftBox = bounds(leftPoints), let rightBox = bounds(rightPoints) else { return nil }
+
+        // Pixels first, Vision's pupil landmarks as a fallback.
+        let left = pupil(in: leftPoints, frame: frame)
+                ?? landmarkCentre(landmarks.leftPupil, imageSize: size, box: leftBox)
+        let right = pupil(in: rightPoints, frame: frame)
+                 ?? landmarkCentre(landmarks.rightPupil, imageSize: size, box: rightBox)
+
+        guard let left, let right else { return nil }
+
+        // Vision's y runs up; the canvas is flipped, so screen y runs down.
+        let lx = left.x
+        let ly = 1 - left.y
+        let rx = right.x
+        let ry = 1 - right.y
+
+        let mx = (lx + rx) / 2
+        let my = (ly + ry) / 2
+        let openness = (left.open + right.open) / 2
+
+        // A blink has no gaze in it.
+        guard openness > 0.11, openness < 1.4 else { return nil }
+
+        return [
+            1,
+            mx, my,
+            mx * mx, my * my, mx * my,
+            rx - lx,
+            openness
+        ]
+    }
+
+    private static func bounds(_ points: [CGPoint]) -> CGRect? {
+        guard points.count >= 4 else { return nil }
+        var rect = CGRect(origin: points[0], size: .zero)
+        for p in points.dropFirst() { rect = rect.union(CGRect(origin: p, size: .zero)) }
+        guard rect.width >= 6, rect.height >= 3 else { return nil }
+        return rect
+    }
+
+    private static func landmarkCentre(_ region: VNFaceLandmarkRegion2D?,
+                                       imageSize: CGSize,
+                                       box: CGRect) -> (x: Double, y: Double, open: Double)? {
+        guard let region, region.pointCount > 0 else { return nil }
+        let points = region.pointsInImage(imageSize: imageSize)
+        guard !points.isEmpty else { return nil }
+
+        var sx = 0.0
+        var sy = 0.0
+        for p in points {
+            sx += Double(p.x)
+            sy += Double(p.y)
+        }
+        let cx = sx / Double(points.count)
+        let cy = sy / Double(points.count)
+        return (x: (cx - box.minX) / box.width,
+                y: (cy - box.minY) / box.height,
+                open: box.height / box.width)
+    }
+
+    /// Centre of the dark blob inside one eye, normalised to that eye's box.
+    /// Vision's pupil landmarks are unreliable (often absent, and delivered in
+    /// face-relative coordinates that move with the head), so the iris is found
+    /// in the pixels instead.
+    private static func pupil(in raw: [CGPoint],
+                              frame: Frame) -> (x: Double, y: Double, open: Double)? {
+        var minX = Double.infinity, maxX = -Double.infinity
+        var minY = Double.infinity, maxY = -Double.infinity
+        for p in raw {
+            minX = min(minX, Double(p.x)); maxX = max(maxX, Double(p.x))
+            minY = min(minY, Double(p.y)); maxY = max(maxY, Double(p.y))
+        }
+
+        let bw = maxX - minX
+        let bh = maxY - minY
+        guard bw >= 6, bh >= 3 else { return nil }
+        let openness = bh / bw
+
+        // Inner band: the corners and the lash line are dark too, and would
+        // drag the centroid upward and outward.
+        let x0 = max(0, Int(minX + bw * 0.18))
+        let x1 = min(frame.width - 1, Int(maxX - bw * 0.18))
+        let y0 = max(0, Int(minY + bh * 0.15))
+        let y1 = min(frame.height - 1, Int(maxY - bh * 0.20))
+        guard x1 > x0 + 2, y1 > y0 + 1 else { return nil }
+
+        var values: [Double] = []
+        var px: [Int] = []
+        var py: [Int] = []
+        values.reserveCapacity((x1 - x0) * (y1 - y0))
+        px.reserveCapacity(values.capacity)
+        py.reserveCapacity(values.capacity)
+
+        for yv in y0...y1 {
+            let row = frame.height - 1 - yv
+            if row < 0 || row >= frame.height { continue }
+            for xv in x0...x1 {
+                values.append(frame.luma(x: xv, y: row))
+                px.append(xv)
+                py.append(yv)
+            }
+        }
+        guard values.count > 40 else { return nil }
+
+        let sorted = values.sorted()
+        let k = max(3, Int(Double(sorted.count) * 0.10))
+        let low = sorted.prefix(k).reduce(0, +) / Double(k)
+        let rest = sorted.dropFirst(k)
+        let high = rest.reduce(0, +) / Double(max(1, rest.count))
+
+        // Washed out, closed, or no dark blob: no usable pupil.
+        guard high - low >= 0.07 else { return nil }
+
+        let cut = low + (high - low) * 0.45
+        var sx = 0.0
+        var sy = 0.0
+        var sw = 0.0
+        for i in 0..<values.count {
+            let w = cut - values[i]
+            if w <= 0 { continue }
+            sx += Double(px[i]) * w
+            sy += Double(py[i]) * w
+            sw += w
+        }
+        guard sw > 0 else { return nil }
+
+        return (x: (sx / sw - minX) / bw,
+                y: (sy / sw - minY) / bh,
+                open: openness)
     }
 }

@@ -73,12 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         controller.present(
             parent: onboarding?.window,
-            onFinish: { [weak self] points in
+            onFinish: { [weak self] frames, rms in
                 guard let self else { return }
                 self.state.calibrated = true
-                self.state.calibrationPoints = points
+                self.state.calibrationPoints = frames
+                self.state.calibrationError = rms
                 self.calibration = nil
-                self.session.say("Calibrated \u{00B7} \(points) points", style: .success, hold: 2)
+                let percent = Int((rms * 100).rounded())
+                self.session.say("Calibrated \u{00B7} \(percent)% error", style: .success, hold: 2)
                 self.updateStatusItem()
             },
             onCancel: { [weak self] in

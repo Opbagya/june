@@ -163,7 +163,7 @@ struct OnboardingView: View {
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(JColor.ink)
                 Text(state.calibrated
-                     ? "Calibrated \u{00B7} \(state.calibrationPoints) points"
+                     ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
                      : "Makes pointing and window targeting faster")
                     .font(.system(size: 12))
                     .foregroundStyle(JColor.secondary)

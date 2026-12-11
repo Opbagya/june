@@ -84,12 +84,26 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 
 The eye-tracking setup is a full-screen white canvas. A dot sweeps left to
 right, right to left, four times (18 seconds), pausing at each turn. A thin
-line traces where JUNE thinks you are looking, in deep pine green, so you can
-see the tracking work. Esc cancels.
+line traces where JUNE thinks you are looking, in deep pine green. The dot
+only appears once the mapping is good enough to be honest — until then the
+canvas says it is still learning. Esc cancels.
 
-The fit is a 12-feature ridge regression over face landmarks, stored as 24
-numbers in `UserDefaults` (about 200 bytes). Camera frames are processed at
-15 fps and discarded immediately. Nothing is encoded, written or sent.
+The estimator finds the dark blob inside each eye (the iris) in the pixels of
+the frame, then normalises its position inside the eye box. Only eye-relative
+numbers are fed to the fit — pupil-in-eye position, its square and cross
+terms, the two eyes' separation, blink ratio. Face position and head rotation
+are deliberately excluded, so moving your head does not move the dot.
+
+The fit is a ridge regression on standardised features, stored as 16 numbers
+plus a quality figure in `UserDefaults` (about 250 bytes). Calibration ends
+with the average error as a percentage of the screen; above 13% it is rejected
+rather than saved. A stale model is discarded on upgrade.
+
+Camera frames are read in place at 720p, 18 fps, and dropped. Nothing is
+copied out, encoded, written or sent.
+
+Run `JUNE --gaze-demo` to see the saved model tracking live, full screen,
+without collecting anything.
 
 ## Privacy
 
@@ -116,9 +130,10 @@ Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
 ./scripts/run.sh                 # build + launch with timings
 ./scripts/build.sh               # build build/JUNE.app
 
-build/JUNE.app/Contents/MacOS/JUNE --self-test          # 53 checks, no TCC
+build/JUNE.app/Contents/MacOS/JUNE --self-test          # 62 checks, no TCC
 build/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
 build/JUNE.app/Contents/MacOS/JUNE --calibration-demo    # canvas only
+build/JUNE.app/Contents/MacOS/JUNE --gaze-demo           # live dot, saved model
 ```
 
 Environment: `JUNE_LATENCY=1`, `JUNE_ENDPOINT=0.7`, `JUNE_LOCALE=en-GB`

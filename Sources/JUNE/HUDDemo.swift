@@ -17,6 +17,61 @@ final class HUDDemoDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// `JUNE --gaze-demo` shows the live dot from the saved model, full screen and
+/// click-through-free, so a calibration can be checked without redoing it.
+final class GazeDemoDelegate: NSObject, NSApplicationDelegate {
+    private var window: CalibrationWindow!
+    private var canvas: CalibrationCanvas!
+    private let tracker = GazeTracker()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+
+        canvas = CalibrationCanvas(frame: screen.frame)
+        window = CalibrationWindow(contentRect: screen.frame,
+                                   styleMask: [.borderless],
+                                   backing: .buffered,
+                                   defer: false)
+        window.level = .screenSaver
+        window.isOpaque = true
+        window.backgroundColor = .white
+        window.hasShadow = false
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        window.onEscape = { [weak self] in
+            self?.tracker.stop()
+            NSApp.terminate(nil)
+        }
+
+        canvas.reset()
+        canvas.message = GazeModelStore.exists
+            ? "Move your eyes around the screen"
+            : "Calibrate first \u{2014} esc to close"
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        guard GazeModelStore.exists else { return }
+
+        tracker.onGaze = { [weak self] point, found in
+            guard let self else { return }
+            self.canvas.gaze = point
+            self.canvas.faceFound = found
+            if let point { self.canvas.addTrail(point) }
+            self.canvas.needsDisplay = true
+        }
+        guard tracker.start() else {
+            canvas.message = "Camera access is off"
+            canvas.needsDisplay = true
+            return
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        tracker.stop()
+    }
+}
+
 /// `JUNE --calibration-demo` draws the real calibration canvas with a synthetic
 /// gaze trail. No camera, no permissions.
 final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {

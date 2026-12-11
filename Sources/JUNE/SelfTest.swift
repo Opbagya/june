@@ -1,4 +1,5 @@
 import Foundation
+import CoreVideo
 
 /// Tiny dependency-free test runner. `JUNE --self-test` exercises the grammar,
 /// dictation phrases and matching helpers without touching the microphone,
@@ -12,6 +13,7 @@ enum SelfTest {
         grammar()
         dictation()
         fuzzy()
+        gaze()
         values()
         print("")
         print(failures == 0 ? "PASS \(checks) checks" : "FAIL \(failures)/\(checks) checks")
@@ -141,6 +143,106 @@ enum SelfTest {
     }
 
     // MARK: - Values
+
+    // MARK: - Gaze
+
+    /// The fit is the part that was wrong: it learned head position and it
+    /// flipped the vertical axis. Both are checkable without a camera.
+    private static func gaze() {
+        section("gaze")
+
+        var samples: [GazeSample] = []
+        for i in 0..<48 {
+            for j in 0..<48 {
+                let fx = Double(i) / 47
+                let fy = Double(j) / 47
+                let mx = 0.24 + fx * 0.52
+                let my = 0.24 + fy * 0.52
+                samples.append(GazeSample(
+                    features: [1, mx, my, mx * mx, my * my, mx * my, 0, 0.35],
+                    x: fx, y: fy))
+            }
+        }
+
+        guard let fit = GazeModel.fit(samples) else {
+            fail("fit returns a model")
+            return
+        }
+        check("fit error under 2%", fit.rms < 0.02)
+
+        func point(_ mx: Double, _ my: Double) -> CGPoint? {
+            fit.model.point([1, mx, my, mx * mx, my * my, mx * my, 0, 0.35])
+        }
+
+        if let up = point(0.5, 0.30), let down = point(0.5, 0.70) {
+            check("looking down moves the dot down", down.y > up.y + 0.2)
+        } else {
+            fail("vertical probe")
+        }
+
+        if let left = point(0.30, 0.5), let right = point(0.70, 0.5) {
+            check("looking right moves the dot right", right.x > left.x + 0.2)
+        } else {
+            fail("horizontal probe")
+        }
+
+        check("no head position in the feature vector", GazeModel.dimension == 8)
+        check("old models are refused", GazeModel.schema == 2)
+        check("too few samples are refused",
+              GazeModel.fit(Array(samples.prefix(40))) == nil)
+
+        gazePixels()
+    }
+
+    /// A white "eye" with one dark disc in it. The disc sits high in the box,
+    /// so a flipped row read would put it low.
+    private static func gazePixels() {
+        var buffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferCGImageCompatibilityKey: true,
+                          kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary
+        guard CVPixelBufferCreate(nil, 200, 100, kCVPixelFormatType_32BGRA,
+                                  attributes, &buffer) == kCVReturnSuccess,
+              let pixel = buffer else {
+            fail("pixel buffer")
+            return
+        }
+
+        CVPixelBufferLockBaseAddress(pixel, [])
+        if let base = CVPixelBufferGetBaseAddress(pixel) {
+            let stride = CVPixelBufferGetBytesPerRow(pixel)
+            let bytes = base.assumingMemoryBound(to: UInt8.self)
+            memset(bytes, 255, stride * 100)
+
+            // Vision coordinates: origin bottom left.
+            for y in 0..<100 {
+                let row = 99 - y
+                for x in 0..<200 {
+                    let dx = Double(x - 120)
+                    let dy = Double(y - 40)
+                    if dx * dx + dy * dy <= 81 {
+                        let o = row * stride + x * 4
+                        bytes[o] = 0
+                        bytes[o + 1] = 0
+                        bytes[o + 2] = 0
+                        bytes[o + 3] = 255
+                    }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixel, [])
+
+        let box = [CGPoint(x: 60, y: 5), CGPoint(x: 140, y: 5),
+                   CGPoint(x: 140, y: 55), CGPoint(x: 60, y: 55)]
+
+        guard let found = GazeTracker.pupilCentre(points: box, pixel: pixel) else {
+            fail("pupil found in synthetic eye")
+            return
+        }
+
+        check("pupil horizontal position", abs(found.x - 0.75) < 0.05)
+        check("pupil is high in a high disc", abs(found.y - 0.70) < 0.06)
+        check("eye openness", abs(found.open - 0.625) < 0.01)
+    }
 
     private static func values() {
         section("values")
