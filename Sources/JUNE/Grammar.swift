@@ -15,6 +15,7 @@ enum Intent {
     case mute(Bool)
     case newTab
     case switchTab(Bool)
+    case switchToTab(String)
     case dictate(Bool)
     case typeText(String)
     case undo
@@ -126,8 +127,13 @@ enum Grammar {
         switch first {
         case "open", "launch":
             let rawTarget = rest(1)
-            let isTab = s.hasSuffix(" tab") || s.contains("new tab")
-            if isTab && (rawTarget.contains("tab") || rawTarget.isEmpty) { return .newTab }
+            if s.hasSuffix(" tab") || s.contains("new tab") {
+                if let name = tabName(Array(words.dropFirst())),
+                   !["new", "blank", "another", "empty"].contains(name) {
+                    return .switchToTab(name)
+                }
+                return .newTab
+            }
             let target = cleanTarget(rawTarget)
             if target.isEmpty { return nil }
             return .openApp(target)
@@ -135,6 +141,9 @@ enum Grammar {
         case "go":
             let rawTarget = rest(1)
             let trimmed = rawTarget.hasPrefix("to ") ? String(rawTarget.dropFirst(3)) : rawTarget
+            if trimmed.hasSuffix(" tab"), let name = tabName(Array(words.dropFirst(rawTarget.hasPrefix("to ") ? 2 : 1))) {
+                return .switchToTab(name)
+            }
             let target = cleanTarget(trimmed)
             if target.isEmpty { return nil }
             return .openApp(target)
@@ -171,6 +180,9 @@ enum Grammar {
             let target = rest(1)
             if target.hasSuffix("menu") {
                 return .clickMenu(cleanTarget(String(target.dropLast(4))), openOnly: true)
+            }
+            if target.hasSuffix(" tab"), let name = tabName(Array(words.dropFirst())) {
+                return .switchToTab(name)
             }
             let cleaned = cleanTarget(target)
             if !cleaned.isEmpty { return .openApp(cleaned) }
@@ -245,7 +257,10 @@ enum Grammar {
         case "switch":
             let r = rest(1)
             if r.contains("previous") || r.contains("back") { return .switchTab(false) }
-            if r.contains("tab") { return .switchTab(true) }
+            if r == "tab" || r == "tabs" || r == "next tab" || r == "to next tab" { return .switchTab(true) }
+            if r.hasSuffix(" tab"), let name = tabName(Array(words.dropFirst(r.hasPrefix("to ") ? 2 : 1))) {
+                return .switchToTab(name)
+            }
             let trimmed = r.hasPrefix("to ") ? String(r.dropFirst(3)) : r
             let target = cleanTarget(trimmed)
             if !target.isEmpty { return .openApp(target) }

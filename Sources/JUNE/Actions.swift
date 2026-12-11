@@ -113,6 +113,13 @@ final class Actions {
             let ok = next ? Keys.nextTab() : Keys.previousTab()
             return Outcome(ok ? (next ? "Next tab" : "Previous tab") : "Can't switch tabs here", ok)
 
+        case .switchToTab(let name):
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            if let message = AX.selectTab(matching: name) {
+                return Outcome(message, true)
+            }
+            return Outcome("I couldn't find the \(name) tab", false)
+
         case .dictate(let on):
             session.dictating = on
             if on && !AX.isTextTarget() {

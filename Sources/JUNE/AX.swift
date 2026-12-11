@@ -183,6 +183,45 @@ enum AX {
         return "Closed \(clean.trimmingCharacters(in: .whitespaces))"
     }
 
+    static func selectTab(matching query: String) -> String? {
+        func bestTab(in win: AXUIElement) -> (AXUIElement, String, Int)? {
+            let all = tabs(of: win)
+            guard !all.isEmpty else { return nil }
+            let scored = all.map { tab -> (AXUIElement, String, Int) in
+                let name = tabTitle(tab)
+                let s = max(Fuzzy.score(query, name), Fuzzy.score(query, tabURL(tab)))
+                return (tab, name, s)
+            }.sorted { $0.2 > $1.2 }
+            if let top = scored.first, top.2 >= 260 { return top }
+            return nil
+        }
+
+        if let win = focusedWindow(), let hit = bestTab(in: win) {
+            _ = press(hit.0)
+            let clean = hit.1.split(separator: "\u{2014}").first.map(String.init) ?? hit.1
+            return "Switched to \(clean.trimmingCharacters(in: .whitespaces))"
+        }
+
+        // Also check running browsers if another app is currently frontmost.
+        let browsers = ["Brave Browser", "Safari", "Google Chrome", "Arc", "Firefox", "Microsoft Edge"]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            let name = app.localizedName ?? ""
+            guard browsers.contains(name) else { continue }
+            let axApp = appElement(app.processIdentifier)
+            guard let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement] else { continue }
+            for win in wins {
+                if let hit = bestTab(in: win) {
+                    app.activate()
+                    AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                    _ = press(hit.0)
+                    let clean = hit.1.split(separator: "\u{2014}").first.map(String.init) ?? hit.1
+                    return "Switched to \(clean.trimmingCharacters(in: .whitespaces))"
+                }
+            }
+        }
+        return nil
+    }
+
     // MARK: - Menus
 
     static func menuBarItems(pid: pid_t) -> [AXUIElement] {

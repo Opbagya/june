@@ -32,7 +32,7 @@ final class MicThumpDetector {
         let crest = peak / max(0.001, rms)
 
         // Do not let a tap inflate the ambient baseline.
-        let isImpulse = peak >= 0.032 && ratio >= 5.0 && crest >= 4.0
+        let isImpulse = peak >= 0.014 && ratio >= 3.2 && crest >= 3.0
         if !isImpulse {
             baselineRMS = baselineRMS * 0.92 + rms * 0.08
             return nil

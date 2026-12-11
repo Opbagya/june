@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showSetup()
             if state.microphone != .granted { state.requestMicrophone() }
             else if state.speech != .granted { state.requestSpeech() }
+            else if !state.calibrated { runCalibration() }
             return
         }
 

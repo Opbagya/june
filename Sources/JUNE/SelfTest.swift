@@ -54,6 +54,14 @@ enum SelfTest {
         expectIntent("close window") { if case .closeWindow = $0 { return true }; return false }
         expectIntent("new tab") { if case .newTab = $0 { return true }; return false }
         expectIntent("open a new tab") { if case .newTab = $0 { return true }; return false }
+        expectIntent("open the whatsapp tab") {
+            if case .switchToTab(let name) = $0 { return name == "whatsapp" }
+            return false
+        }
+        expectIntent("switch to linkedin tab") {
+            if case .switchToTab(let name) = $0 { return name == "linkedin" }
+            return false
+        }
         expectIntent("next tab") { if case .switchTab(true) = $0 { return true }; return false }
         expectIntent("previous tab") { if case .switchTab(false) = $0 { return true }; return false }
 

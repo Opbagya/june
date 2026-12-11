@@ -546,17 +546,19 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 self.rollSamples.removeAll(keepingCapacity: true)
             } else if !self.rollSamples.isEmpty {
                 let raw = GazeExtent.estimate(from: self.rollSamples, center: self.centerAnchor)
-                // Deep eye-socket revolution exceeds normal screen edges and can
-                // skew left vs right due to nose-bridge shadow. Balance horizontal
-                // span from the smaller side (~0.68x) so Left & Right reach equally.
-                let leftSpan = max(0.03, raw.maxX - raw.centerX)
-                let rightSpan = max(0.03, raw.centerX - raw.minX)
-                let horiz = min(leftSpan, rightSpan) * 0.68
-                let up = max(0.025, (raw.centerY - raw.minY) * 0.72)
-                let down = max(0.025, (raw.maxY - raw.centerY) * 0.72)
+                // Deep eye-socket revolution exceeds normal screen edges. Scale
+                // inward (~0.62x) so screen edges & bottom corners are reachable
+                // without straining off-screen, and keep left/right balanced.
+                let lRaw = max(0.03, raw.maxX - raw.centerX)
+                let rRaw = max(0.03, raw.centerX - raw.minX)
+                let smallH = min(lRaw, rRaw)
+                let leftSpan = min(lRaw, smallH * 1.25) * 0.62
+                let rightSpan = min(rRaw, smallH * 1.25) * 0.62
+                let up = max(0.025, (raw.centerY - raw.minY) * 0.66)
+                let down = max(0.025, (raw.maxY - raw.centerY) * 0.60)
                 self.liveExtent = GazeExtent(
                     centerX: raw.centerX, centerY: raw.centerY,
-                    minX: raw.centerX - horiz, maxX: raw.centerX + horiz,
+                    minX: raw.centerX - rightSpan, maxX: raw.centerX + leftSpan,
                     minY: raw.centerY - up, maxY: raw.centerY + down
                 )
             }
@@ -898,8 +900,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let my = (ly + ry) / 2
         let openness = (left.open + right.open) / 2
 
-        // A blink has no gaze in it, and a closed eye has no picture either.
-        guard openness > 0.12, openness < 0.95 else { return nil }
+        // A blink has no gaze in it, but looking down at the bottom corners
+        // naturally lowers the upper lid, so allow down to 0.08 openness.
+        guard openness > 0.08, openness < 0.95 else { return nil }
 
         guard let leftPatch = patch(leftPoints, frame: frame),
               let rightPatch = patch(rightPoints, frame: frame) else { return nil }
@@ -1082,11 +1085,11 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         guard bw >= 6, bh >= 3 else { return nil }
         let openness = bh / bw
 
-        // Inner horizontal band excludes the corners, while keeping nearly all
-        // of the vertical height (top 4% margin only) so upward gaze isn't clipped.
-        let x0 = max(0, Int(minX + bw * 0.16))
-        let x1 = min(frame.width - 1, Int(maxX - bw * 0.16))
-        let y0 = max(0, Int(minY + bh * 0.10))
+        // Inner horizontal band excludes the corners while keeping nearly the
+        // full vertical & horizontal travel so bottom-corner gaze isn't clipped.
+        let x0 = max(0, Int(minX + bw * 0.12))
+        let x1 = min(frame.width - 1, Int(maxX - bw * 0.12))
+        let y0 = max(0, Int(minY + bh * 0.04))
         let y1 = min(frame.height - 1, Int(maxY - bh * 0.04))
         guard x1 > x0 + 2, y1 > y0 + 1 else { return nil }
 
@@ -1159,7 +1162,7 @@ final class CameraShakeDetector {
         if let raw = ProcessInfo.processInfo.environment["JUNE_SHAKE_THRESHOLD"], let v = Double(raw) {
             return v
         }
-        return 0.85
+        return 0.45
     }()
 
     func feed(pixel: CVPixelBuffer, method: GazeTracker.ShakeMethod, now: Date) -> Double? {
@@ -1177,9 +1180,9 @@ final class CameraShakeDetector {
 
         guard let shift, shift.isFinite else { return nil }
         let spike = shift - baseline
-        baseline = min(1.5, baseline * 0.85 + shift * 0.15)
+        baseline = min(1.2, baseline * 0.85 + shift * 0.15)
 
-        guard shift >= threshold, spike >= 0.65,
+        guard shift >= threshold, spike >= 0.30,
               now.timeIntervalSince(lastTrigger) >= 0.25 else {
             return nil
         }
