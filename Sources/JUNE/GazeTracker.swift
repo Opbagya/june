@@ -545,15 +545,27 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             if enabled {
                 self.rollSamples.removeAll(keepingCapacity: true)
             } else if !self.rollSamples.isEmpty {
-                var ext = GazeExtent.estimate(from: self.rollSamples, center: self.centerAnchor)
-                // Deep eye-socket roll slightly exceeds normal screen-edge gaze;
-                // pull the envelope 15% inward so Test 2's gaze check reaches edges cleanly.
-                ext.minX = ext.centerX - (ext.centerX - ext.minX) * 0.85
-                ext.maxX = ext.centerX + (ext.maxX - ext.centerX) * 0.85
-                ext.minY = ext.centerY - (ext.centerY - ext.minY) * 0.85
-                ext.maxY = ext.centerY + (ext.maxY - ext.centerY) * 0.85
-                self.liveExtent = ext
+                let raw = GazeExtent.estimate(from: self.rollSamples, center: self.centerAnchor)
+                // Deep eye-socket revolution exceeds normal screen edges and can
+                // skew left vs right due to nose-bridge shadow. Balance horizontal
+                // span from the smaller side (~0.68x) so Left & Right reach equally.
+                let leftSpan = max(0.03, raw.maxX - raw.centerX)
+                let rightSpan = max(0.03, raw.centerX - raw.minX)
+                let horiz = min(leftSpan, rightSpan) * 0.68
+                let up = max(0.025, (raw.centerY - raw.minY) * 0.72)
+                let down = max(0.025, (raw.maxY - raw.centerY) * 0.72)
+                self.liveExtent = GazeExtent(
+                    centerX: raw.centerX, centerY: raw.centerY,
+                    minX: raw.centerX - horiz, maxX: raw.centerX + horiz,
+                    minY: raw.centerY - up, maxY: raw.centerY + down
+                )
             }
+        }
+    }
+
+    func refitFromCollected() {
+        queue.async {
+            self.maybeProvisionalFit()
         }
     }
 

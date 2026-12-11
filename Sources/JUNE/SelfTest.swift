@@ -207,19 +207,15 @@ enum SelfTest {
         }
 
         var samples: [GazeSample] = []
-        for i in 0..<80 {
-            let pt = CalibrationPath.rectanglePoint(at: Double(i) / 80.0 * 16.0, duration: 16.0)
-            let (mx, my) = rawForTarget(pt)
-            samples.append(GazeSample(features: feature(mx, my),
-                                      x: Double(pt.x), y: Double(pt.y)))
-        }
-        for t in CalibrationPath.targets {
+        let targets = CalibrationPath.buildTwentyTargets()
+        for t in targets {
             let (mx, my) = rawForTarget(t.point)
             for _ in 0..<6 {
                 samples.append(GazeSample(features: feature(mx, my),
                                           x: Double(t.point.x), y: Double(t.point.y)))
             }
         }
+        check("test 2 has 20 targets across edges and 4 quarters", targets.count == 20)
 
         guard let fit = GazeModel.fit(samples, extent: extent) else {
             fail("fit returns a model")

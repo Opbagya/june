@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.15 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.16 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1417,11 +1417,20 @@
     <li><strong>Test 2 of 3 — Gaze-Verified Compass Circles (9 targets):</strong> each edge and corner circle waits until your live gaze actually enters that target's zone and direction (<span class="k">isGazeInTargetZone</span>) and holds steady for 0.55 s — turning the circle <strong>pine green</strong> (<em>Reached</em>) before advancing (with optional Space fallback only if needed).</li>
     <li><strong>Test 3 of 3 — Slow Corner-to-Corner Rectangle (16 s):</strong> a full-screen perimeter rectangle (<span class="k">margin = 3%</span>) that glides slowly from corner to corner along all 4 edges with 0.35 s corner pauses, giving dense edge ground truth so looking at the ends of the screen stays accurate.</li>
   </ul>
+  <h3>15.21 · Eye Tracking v1 tagged &amp; Eye Tracking v2 (free 5× roll + 20 quadrant targets)</h3>
+  <p><strong>Baseline tagged:</strong> commit <span class="k">4f380a4</span> is tagged <span class="k">eye-tracking-v1</span> as the first working milestone.</p>
+  <p><strong>Cancelled (v0.16 / Eye Tracking v2):</strong> Test 3 (the perimeter rectangle trace, which added duration without adding accuracy beyond the edge circles) and the moving outer-ring dot in Test 1 (chasing a screen dot prevented full deep eye-socket rotation). Also cancelled: using un-balanced <span class="k">minX/maxX</span> spans from deep eye rolls, which made the Left side require looking 160° off-screen due to nose-bridge shadow asymmetry, while Right was easy.</p>
+  <p><strong>Now:</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Test 1 of 2 — Free 5× Eye Revolution (1.6 s Center + 15 s):</strong> no moving edge target to chase — just a calm center loop dial (<span class="k">1/5 → 5/5</span>) telling you to keep your head still and slowly roll your eyes deeply all the way around (even past the screen) so JUNE measures your eyes' outmost range. Uses a balanced horizontal half-span (<span class="k">0.68 × min(left, right)</span>) so Left and Right are equally reachable.</li>
+    <li><strong>Test 2 of 2 — 20 Gaze-Verified Targets:</strong> starts with the 9 compass edge/corner/center anchors; immediately refits <span class="k">GazeModel</span> after Target 9, then presents 11 randomized targets spread across all <strong>4 screen quarters</strong> (20 total). Each circle turns pine green when your gaze reaches it.</li>
+    <li><strong>Start JUNE feedback:</strong> clicking <em>Start JUNE</em> while a permission is still missing now explains which permission is needed in the HUD and triggers that row's prompt instead of silently ignoring clicks.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.15 · 12 Dec 2026<br>
-  v0.2–v0.14 covered voice-first control, HUD unslopping, SpeechAnalyzer, live desktop gaze, lid-tap touch, and the 720p camera input fix · <b>v0.15 implements the 3-test calibration (deep eye roll, gaze-verified green circles, and slow perimeter rectangle)</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.16 · 12 Dec 2026<br>
+  v0.2–v0.15 covered voice-first control, HUD unslopping, SpeechAnalyzer, live desktop gaze, lid-tap touch, and <span class="k">eye-tracking-v1</span> · <b>v0.16 ships Eye Tracking v2: free 5× eye roll, balanced Left/Right envelope, and 20 edge + quadrant targets</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

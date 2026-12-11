@@ -163,7 +163,7 @@ struct OnboardingView: View {
                     .foregroundStyle(JColor.ink)
                 Text(state.calibrated
                      ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
-                     : "Three quick tests \u{00B7} eye roll, circles & rectangle")
+                     : "Two tests \u{00B7} 5 eye rolls & 20 gaze targets")
                     .font(.system(size: 12))
                     .foregroundStyle(JColor.secondary)
             }
@@ -209,8 +209,7 @@ struct OnboardingView: View {
 
             VStack(alignment: .trailing, spacing: 8) {
                 Button("Start JUNE") { onStart() }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(!state.canStart)
+                    .buttonStyle(PrimaryButtonStyle(active: state.canStart))
 
                 if !state.canStart {
                     Text("Needs \(state.missing.joined(separator: ", "))")
@@ -272,14 +271,14 @@ struct QuietButtonStyle: ButtonStyle {
 }
 
 struct PrimaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
+    var active = true
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13.5, weight: .medium))
             .foregroundStyle(JColor.paper)
             .frame(width: 168, height: 44)
-            .background(isEnabled ? JColor.ink : JColor.ink.opacity(0.30))
+            .background(active ? JColor.ink : JColor.ink.opacity(0.35))
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .opacity(configuration.isPressed ? 0.85 : 1)
     }

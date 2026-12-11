@@ -136,23 +136,24 @@ final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {
         let elapsed = Date().timeIntervalSince(startedAt)
         let duration: TimeInterval = 10.0
         let p = min(1, elapsed / duration)
-        let pt = CalibrationPath.rectanglePoint(at: elapsed, duration: duration)
 
-        canvas.showRing = false
-        canvas.showRectangle = true
+        canvas.showRollCounter = true
+        canvas.rollProgress = p
+        canvas.showTargets = false
         canvas.activeIndex = nil
         canvas.completedCount = 0
-        canvas.guide = pt
+        canvas.guide = nil
         canvas.progress = p
-        canvas.testLabel = "Test 3 of 3"
-        canvas.message = "Follow the dot slowly along the rectangle"
-        canvas.submessage = "Corner to corner \u{00B7} keep your head still \u{00B7} esc to cancel"
+        canvas.testLabel = "Test 1 of 2"
+        canvas.message = "Roll your eyes slowly in a full circle \u{00B7} 5 times"
+        canvas.submessage = "Keep your head still \u{00B7} look deeply to every corner & beyond the screen (measures your eyes\u{2019} outmost range)"
 
-        let gaze = CGPoint(x: pt.x + sin(elapsed * 2.4) * 0.014,
-                           y: pt.y + cos(elapsed * 1.9) * 0.012)
+        let angle = -Double.pi / 2 + p * 5.0 * 2 * Double.pi
+        let gaze = CGPoint(x: 0.50 + 0.44 * cos(angle),
+                           y: 0.50 + 0.44 * sin(angle))
         canvas.gaze = gaze
         canvas.faceFound = true
-        canvas.provisional = p < 0.45
+        canvas.provisional = true
         canvas.stats = String(format: "camera 19/s  \u{00B7}  face 19/s  \u{00B7}  eyes 18/s  \u{00B7}  %d frames",
                               Int(elapsed * 18))
         canvas.addTrail(gaze)

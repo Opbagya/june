@@ -59,8 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startJUNE() {
         guard state.canStart else {
-            session.say("Turn on the permissions first", style: .warn, hold: 2.6)
+            let missing = state.missing.joined(separator: ", ")
+            session.say("Grant \(missing) above to start", style: .warn, hold: 2.8)
             showSetup()
+            if state.microphone != .granted { state.requestMicrophone() }
+            else if state.speech != .granted { state.requestSpeech() }
+            else if state.accessibility != .granted { state.requestAccessibility() }
             return
         }
 
