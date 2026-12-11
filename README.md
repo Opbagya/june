@@ -83,21 +83,23 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 ## Calibration
 
 The eye-tracking setup is a full-screen white canvas. A dot sweeps left to
-right, right to left, four times (18 seconds), pausing at each turn. A thin
-line traces where JUNE thinks you are looking, in deep pine green. The dot
-only appears once the mapping is good enough to be honest — until then the
-canvas says it is still learning. Esc cancels.
+right, right to left, four times, then does the same sweep a second time. Each
+pass is 15 seconds: keep your head still for the first one, then turn your head
+slowly with the dot for the second. A thin line traces where JUNE thinks you
+are looking, in deep pine green. A hollow ring appears from the first frame and
+becomes a solid dot when the fitted model takes over. Esc cancels.
 
-The estimator finds the dark blob inside each eye (the iris) in the pixels of
-the frame, then normalises its position inside the eye box. Only eye-relative
-numbers are fed to the fit — pupil-in-eye position, its square and cross
-terms, the two eyes' separation, blink ratio. Face position and head rotation
-are deliberately excluded, so moving your head does not move the dot.
+The estimator follows Eyeshift's approach (MIT): each eye contributes a 12×6
+greyscale picture, not just one pupil point, plus the pupil-in-eye position,
+eye openness, head yaw/pitch/roll, and the face box. The eye picture is what
+separates "the pupil moved" from "the eyelid came down" or "the head turned";
+the head pose is context the fit subtracts, not the signal.
 
-The fit is a ridge regression on standardised features, stored as 16 numbers
-plus a quality figure in `UserDefaults` (about 250 bytes). Calibration ends
-with the average error as a percentage of the screen; above 13% it is rejected
-rather than saved. A stale model is discarded on upgrade.
+The fit is a ridge regression on standardised features, stored as 308 numbers
+plus a quality figure in `UserDefaults` (about 5 KB). Calibration ends with the
+average error as a percentage of the screen; above 13% it is rejected rather
+than saved. The schema number discards older models whose feature layout no
+longer matches.
 
 Camera frames are read in place at 720p, ~18 fps, and dropped. Nothing is
 copied out, encoded, written or sent. `JUNE_GAZE_PRESET=medium` switches to
@@ -131,7 +133,7 @@ Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
 ./scripts/run.sh                 # build + launch with timings
 ./scripts/build.sh               # build build/JUNE.app
 
-build/JUNE.app/Contents/MacOS/JUNE --self-test          # 62 checks, no TCC
+build/JUNE.app/Contents/MacOS/JUNE --self-test          # 67 checks, no TCC
 build/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
 build/JUNE.app/Contents/MacOS/JUNE --calibration-demo    # canvas only
 build/JUNE.app/Contents/MacOS/JUNE --gaze-demo           # live dot, saved model

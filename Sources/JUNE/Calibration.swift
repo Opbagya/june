@@ -7,6 +7,10 @@ enum CalibrationPath {
     static let marginX: CGFloat = 0.08
     static let pause: TimeInterval = 0.40
 
+    /// One sweep. Calibration runs it twice: head still, then head moving.
+    static let phase: TimeInterval = 15
+    static let phases = 2
+
     static func point(at elapsed: TimeInterval, duration: TimeInterval) -> (CGPoint, Double) {
         let sweep = max(0.1, (duration - pause * Double(rows - 1)) / Double(rows))
         var t = max(0, min(duration, elapsed))
@@ -92,8 +96,8 @@ final class CalibrationCanvas: NSView {
         path.lineJoinStyle = .round
         let steps = 320
         for i in 0...steps {
-            let t = Double(i) / Double(steps) * 18
-            let p = place(CalibrationPath.point(at: t, duration: 18).0)
+            let t = Double(i) / Double(steps) * CalibrationPath.phase
+            let p = place(CalibrationPath.point(at: t, duration: CalibrationPath.phase).0)
             if i == 0 { path.move(to: p) } else { path.line(to: p) }
         }
         NSColor(calibratedWhite: 0.93, alpha: 1).setStroke()
@@ -171,7 +175,7 @@ final class CalibrationCanvas: NSView {
             (message as NSString).draw(in: titleRect, withAttributes: title)
 
             let hintRect = NSRect(x: 0, y: bounds.midY - 20, width: bounds.width, height: 18)
-            ("Move only your eyes  \u{00B7}  esc to cancel" as NSString)
+            ("Follow it with your eyes  \u{00B7}  esc to cancel" as NSString)
                 .draw(in: hintRect, withAttributes: subtitle)
         } else {
             let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}"
@@ -230,7 +234,9 @@ final class CalibrationController {
     private var finished = false
 
     private let lead: TimeInterval = 2.6
-    private let duration: TimeInterval = 18
+    private var total: TimeInterval {
+        CalibrationPath.phase * Double(CalibrationPath.phases)
+    }
 
     private var onFinish: ((Int, Double) -> Void)?
     private var onCancel: (() -> Void)?
@@ -335,7 +341,17 @@ final class CalibrationController {
                 ? "No eyes yet \u{2014} sit in front of the camera, face lit"
                 : "Looking for your eyes\u{2026}"
         } else {
-            canvas.note = nil
+            let t = max(0, elapsed - lead)
+            let phase = min(CalibrationPath.phases - 1,
+                            Int(t / CalibrationPath.phase))
+            let local = t - Double(phase) * CalibrationPath.phase
+            if phase == 0 {
+                canvas.note = local < 4 ? "Keep your head still" : nil
+            } else {
+                canvas.note = local < 3
+                    ? "Now turn your head slowly with the dot"
+                    : "Keep looking at the dot while your head moves"
+            }
         }
 
         if elapsed < lead {
@@ -346,15 +362,18 @@ final class CalibrationController {
         }
 
         let t = elapsed - lead
-        if t >= duration {
+        if t >= total {
             finish()
             return
         }
 
         canvas.message = nil
-        let (point, progress) = CalibrationPath.point(at: t, duration: duration)
+        let phase = min(CalibrationPath.phases - 1,
+                        Int(t / CalibrationPath.phase))
+        let local = t - Double(phase) * CalibrationPath.phase
+        let (point, _) = CalibrationPath.point(at: local, duration: CalibrationPath.phase)
         canvas.guide = point
-        canvas.progress = progress
+        canvas.progress = t / total
         tracker.setGuide(point)
 
         if !collectingStarted {
@@ -385,7 +404,7 @@ final class CalibrationController {
         canvas.progress = 1
         if result.ok {
             canvas.message = "Calibrated \u{00B7} \(percent)% average error"
-        } else if result.frames < 240 {
+        } else if result.frames < GazeFeatures.minimumSamples + 60 {
             canvas.message = "Not enough data \u{2014} try again"
         } else {
             canvas.message = "That didn\u{2019}t line up \u{2014} try again"

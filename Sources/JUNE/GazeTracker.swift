@@ -13,17 +13,38 @@ struct GazeSample {
     var y: Double
 }
 
-/// A small linear model from *pupil-in-eye* geometry to a screen point.
+/// The feature vector, borrowed from Eyeshift (MIT): the eye patches matter
+/// more than any single pupil point. A centroid cannot tell "pupil moved"
+/// from "eyelid came down" or "head turned"; a 12×6 picture of the eye can.
 ///
-/// Only eye-relative numbers go in (pupil position inside the eye, blink
-/// ratio, the two eyes' separation). Face position and head rotation are
-/// deliberately excluded: with them, the fit learns "where is the head"
-/// instead of "where are the eyes", which is exactly the bug this replaces.
+/// Layout:
+///   0      bias
+///   1,2    pupil-in-eye x, y (mean of the two eyes)
+///   3      openness (eye height / width)
+///   4,5,6  head yaw, pitch, roll in radians
+///   7,8,9  face centre x, y and width, normalised
+///   10…    left eye patch, 12×6, then right eye patch, 12×6
+///
+/// Head pose is here as *context*, not as the signal: it lets the fit learn
+/// "when the head turns this way the eye reading shifts that way" and cancel
+/// it. Eyeshift's calibration proves the same thing in three phases.
+enum GazeFeatures {
+    static let patchWidth = 12
+    static let patchHeight = 6
+    static let patchCount = patchWidth * patchHeight
+    static let patchOffset = 10
+    static let dimension = patchOffset + patchCount * 2
+    static let schema = 3
+
+    /// Enough rows that a 154-column ridge is not fitting noise.
+    static let minimumSamples = dimension + 80
+}
+
+/// A linear model from eye appearance and head pose to a screen point.
 struct GazeModel {
 
-    /// 1, mx, my, mx², my², mx·my, right−left, openness.
-    static let dimension = 8
-    static let schema = 2
+    static let dimension = GazeFeatures.dimension
+    static let schema = GazeFeatures.schema
 
     let wx: [Double]
     let wy: [Double]
@@ -46,10 +67,15 @@ struct GazeModel {
     ///
     /// Returns the model and the RMS error in screen units (0–1).
     static func fit(_ samples: [GazeSample],
-                    lambda: Double = 0.6) -> (model: GazeModel, rms: Double)? {
-        guard samples.count >= 120 else { return nil }
+                    lambda: Double = 0) -> (model: GazeModel, rms: Double)? {
+        guard samples.count >= GazeFeatures.minimumSamples else { return nil }
         let d = dimension
         for s in samples where s.features.count != d { return nil }
+
+        // 154 correlated columns need more shrinkage than 8. Scale the
+        // penalty with the data, so the provisional fit is not looser than
+        // the final one just because it saw fewer frames.
+        let ridge = lambda > 0 ? lambda : max(3, min(24, 0.012 * Double(samples.count)))
 
         var mean = [Double](repeating: 0, count: d)
         for s in samples { for i in 0..<d { mean[i] += s.features[i] } }
@@ -87,7 +113,7 @@ struct GazeModel {
             }
         }
 
-        for i in 1..<d { a[i][i] += lambda }
+        for i in 1..<d { a[i][i] += ridge }
         a[0][0] = 1
 
         guard let zx = solve(a, bx), let zy = solve(a, by) else { return nil }
@@ -299,7 +325,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     func finishCollecting() -> (frames: Int, rms: Double, ok: Bool) {
         queue.sync {
             collecting = false
-            guard samples.count >= 180 else { return (samples.count, 1, false) }
+            guard samples.count >= GazeFeatures.minimumSamples else {
+                return (samples.count, 1, false)
+            }
             guard let fit = GazeModel.fit(samples) else { return (samples.count, 1, false) }
             model = fit.model
             let ok = fit.rms <= 0.13
@@ -350,11 +378,11 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
         if collecting {
             samples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
-            // A provisional fit after roughly one and a half rows, so the dot
-            // shows up while there is still time to react to it. Heavier
-            // penalty than the final fit, because half the range is unseen.
-            if samples.count >= 100, samples.count % 25 == 0,
-               let fit = GazeModel.fit(samples, lambda: 6.0) {
+            // A provisional fit once there is enough for 154 columns. The
+            // rough dot is already on screen from frame one; this only makes
+            // it better.
+            if samples.count >= 220, samples.count % 30 == 0,
+               let fit = GazeModel.fit(samples) {
                 model = fit.model
                 fitted = false
                 DispatchQueue.main.async { self.onFit?(fit.rms) }
@@ -370,8 +398,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let point = smooth(raw)
 
         if debug, frames % 30 == 0 {
-            let f = features.map { String(format: "%.2f", $0) }
-            NSLog("JUNE gaze %@ -> %.3f, %.3f (%@)",
+            let f = features.prefix(10).map { String(format: "%.2f", $0) }
+            NSLog("JUNE gaze %@ ... -> %.3f, %.3f (%@)",
                   f.joined(separator: " "), point.x, point.y,
                   provisional ? "rough" : "fitted")
         }
@@ -464,9 +492,24 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             let r = Double(bytes[o + 2])
             return (0.114 * b + 0.587 * g + 0.299 * r) / 255
         }
+
+        /// Bilinear read in Vision's coordinates: x right, y **up**.
+        func luma(x: Double, yUp: Double) -> Double {
+            let px = min(Double(width - 1), max(0, x))
+            let py = min(Double(height - 1), max(0, Double(height - 1) - yUp))
+            let x0 = Int(px)
+            let y0 = Int(py)
+            let x1 = min(width - 1, x0 + 1)
+            let y1 = min(height - 1, y0 + 1)
+            let fx = px - Double(x0)
+            let fy = py - Double(y0)
+            let top = luma(x: x0, y: y0) * (1 - fx) + luma(x: x1, y: y0) * fx
+            let bottom = luma(x: x0, y: y1) * (1 - fx) + luma(x: x1, y: y1) * fx
+            return top * (1 - fy) + bottom * fy
+        }
     }
 
-    private static func features(_ face: VNFaceObservation, pixel: CVPixelBuffer) -> [Double]? {
+    static func features(_ face: VNFaceObservation, pixel: CVPixelBuffer) -> [Double]? {
         guard let landmarks = face.landmarks,
               let leftEye = landmarks.leftEye,
               let rightEye = landmarks.rightEye else { return nil }
@@ -497,26 +540,90 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
         guard let left, let right else { return nil }
 
-        // Vision's y runs up; the canvas is flipped, so screen y runs down.
-        let lx = left.x
-        let ly = 1 - left.y
-        let rx = right.x
-        let ry = 1 - right.y
-
-        let mx = (lx + rx) / 2
-        let my = (ly + ry) / 2
+        let mx = (left.x + right.x) / 2
+        // Eye-box y runs up; my is 0 at the top, so the rough prior and the
+        // fitted model agree with the screen's downward y.
+        let my = 1 - (left.y + right.y) / 2
         let openness = (left.open + right.open) / 2
 
-        // A blink has no gaze in it.
-        guard openness > 0.11, openness < 1.4 else { return nil }
+        // A blink has no gaze in it, and a closed eye has no picture either.
+        guard openness > 0.12, openness < 0.95 else { return nil }
 
-        return [
-            1,
-            mx, my,
-            mx * mx, my * my, mx * my,
-            rx - lx,
-            openness
-        ]
+        guard let leftPatch = patch(leftPoints, frame: frame),
+              let rightPatch = patch(rightPoints, frame: frame) else { return nil }
+
+        var f = [Double](repeating: 0, count: GazeFeatures.dimension)
+        f[0] = 1
+        f[1] = mx
+        f[2] = my
+        f[3] = openness
+        f[4] = face.yaw?.doubleValue ?? 0
+        f[5] = face.pitch?.doubleValue ?? 0
+        f[6] = face.roll?.doubleValue ?? 0
+        f[7] = Double(face.boundingBox.midX)
+        f[8] = Double(face.boundingBox.midY)
+        f[9] = Double(face.boundingBox.width)
+        for i in 0..<GazeFeatures.patchCount {
+            f[GazeFeatures.patchOffset + i] = leftPatch[i]
+            f[GazeFeatures.patchOffset + GazeFeatures.patchCount + i] = rightPatch[i]
+        }
+        return f
+    }
+
+    /// A 12×6 greyscale picture of one eye, contrast-normalised.
+    ///
+    /// This is the part the centroid threw away. The pupil's dark disc lands
+    /// in a different cell as the eye moves, the lid changes the upper rows,
+    /// and a head turn skews the whole patch — all of it is signal.
+    private static func patch(_ points: [CGPoint], frame: Frame) -> [Double]? {
+        guard let box = bounds(points) else { return nil }
+
+        // A little wider than the landmark box, so the corners and lashes are
+        // included; a little taller, so the lid is.
+        let width = box.width * 1.18
+        let height = box.height * 1.35
+        guard width >= 5, height >= 3 else { return nil }
+
+        let minX = box.midX - width / 2
+        let maxY = box.midY + height / 2
+        let w = Double(GazeFeatures.patchWidth)
+        let h = Double(GazeFeatures.patchHeight)
+
+        var values = [Double]()
+        values.reserveCapacity(GazeFeatures.patchCount)
+        for row in 0..<GazeFeatures.patchHeight {
+            let v = h <= 1 ? 0.5 : Double(row) / (h - 1)
+            let y = maxY - v * Double(height)          // row 0 is the top lid
+            for col in 0..<GazeFeatures.patchWidth {
+                let u = w <= 1 ? 0.5 : Double(col) / (w - 1)
+                values.append(frame.luma(x: Double(minX) + u * Double(width),
+                                         yUp: y))
+            }
+        }
+
+        let mean = values.reduce(0, +) / Double(values.count)
+        var variance = 0.0
+        for value in values {
+            let d = value - mean
+            variance += d * d
+        }
+        let sd = sqrt(variance / Double(values.count))
+        // Flat grey: closed eye, washed out, or a landmark box in the dark.
+        guard sd >= 0.02 else { return nil }
+
+        return values.map { ($0 - mean) / sd }
+    }
+
+    /// Test hook: the patch for a supplied eye box and buffer.
+    static func patchValues(points: [CGPoint], pixel: CVPixelBuffer) -> [Double]? {
+        CVPixelBufferLockBaseAddress(pixel, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixel, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
+        let frame = Frame(bytes: base.assumingMemoryBound(to: UInt8.self),
+                          stride: CVPixelBufferGetBytesPerRow(pixel),
+                          width: CVPixelBufferGetWidth(pixel),
+                          height: CVPixelBufferGetHeight(pixel))
+        return patch(points, frame: frame)
     }
 
     private static func bounds(_ points: [CGPoint]) -> CGRect? {

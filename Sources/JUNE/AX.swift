@@ -11,6 +11,21 @@ enum AX {
         return AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
     }
 
+    /// `AXIsProcessTrusted()` is documented to answer "is this process
+    /// trusted", but in practice it can keep returning the answer it saw at
+    /// launch. Ask the API a harmless question instead: an untrusted process
+    /// gets `.apiDisabled`, a trusted one gets an answer or `.noValue`.
+    /// Without this, flipping the switch in Settings can leave the row
+    /// saying "Open" until JUNE is relaunched.
+    static func isTrustedLive() -> Bool {
+        if isTrusted() { return true }
+        let system = AXUIElementCreateSystemWide()
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(
+            system, kAXFocusedUIElementAttribute as CFString, &value)
+        return error != .apiDisabled
+    }
+
     // MARK: - Attribute plumbing
 
     static func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {

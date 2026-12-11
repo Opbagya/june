@@ -24,6 +24,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.stopPolling()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        state.refresh()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication,
+                                       hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showSetup() }
+        return true
+    }
+
     // MARK: - Setup window
 
     private func showSetup() {
@@ -34,6 +44,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onCalibrate: { [weak self] in self?.runCalibration() }
             )
         }
+        // A menu-bar-only app is invisible in Cmd-Tab, so every system
+        // permission prompt used to strand the setup window behind Settings
+        // with no way back except the menu bar. While setup is open, be a
+        // normal app; go back to accessory when JUNE starts.
+        NSApp.setActivationPolicy(.regular)
         state.refresh()
         onboarding?.show()
         updateStatusItem()
@@ -51,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.dictating = false
         session.speech.start()
         onboarding?.window?.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
         session.say("JUNE is running \u{2014} try \u{201C}open Safari\u{201D}",
                     style: .success, hold: 3)
         updateStatusItem()

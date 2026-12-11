@@ -23,6 +23,11 @@ final class OnboardingWindowController: NSWindowController {
         window.setContentSize(NSSize(width: 760, height: 704))
         window.minSize = NSSize(width: 760, height: 704)
         window.isReleasedWhenClosed = false
+        // A menu-bar-only app normally hides its windows the moment it loses
+        // focus — which meant the setup window vanished behind every system
+        // permission prompt. Keep it on screen instead.
+        window.hidesOnDeactivate = false
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.center()
 
         super.init(window: window)

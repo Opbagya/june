@@ -45,7 +45,7 @@ final class Actions {
             return Outcome("Closed \(label)", true)
 
         case .closeTab(let name):
-            guard AX.isTrusted() else { return permissionOutcome() }
+            guard AX.isTrustedLive() else { return permissionOutcome() }
             if let message = AX.closeTab(matching: name) {
                 session.journal.record("closing that tab") {
                     Keys.reopenTab() ? "Reopened the tab" : nil
@@ -58,7 +58,7 @@ final class Actions {
             if let running = runningApp(name), Fuzzy.score(name, running.localizedName ?? "") >= 620 {
                 return quit(running)
             }
-            guard AX.isTrusted() else { return permissionOutcome() }
+            guard AX.isTrustedLive() else { return permissionOutcome() }
             if let message = AX.closeTab(matching: name) {
                 session.journal.record("closing that tab") {
                     Keys.reopenTab() ? "Reopened the tab" : nil
@@ -68,7 +68,7 @@ final class Actions {
             return Outcome("I couldn't find \(name)", false)
 
         case .clickMenu(let name, let openOnly):
-            guard AX.isTrusted() else { return permissionOutcome() }
+            guard AX.isTrustedLive() else { return permissionOutcome() }
             guard let message = AX.clickMenu(name, openOnly: openOnly) else {
                 return Outcome("I couldn't find that menu item", false)
             }

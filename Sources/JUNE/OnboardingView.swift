@@ -142,11 +142,15 @@ struct OnboardingView: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(JColor.accent)
             }
-        default:
-            // Always "Allow". For Accessibility the system has no prompt of
-            // its own, so pressing it opens the right pane in Settings — the
-            // label should not change just because macOS needs a second step.
+        case .unknown:
+            // macOS has not been asked yet: asking is the right verb.
             Button("Allow") { request(kind) }
+                .buttonStyle(QuietButtonStyle())
+        case .denied:
+            // Already answered, or macOS has no prompt of its own. "Open" is
+            // honest about what the click does, and it never claims to be
+            // ungranted when it is.
+            Button("Open") { request(kind) }
                 .buttonStyle(QuietButtonStyle())
         }
     }
@@ -164,7 +168,7 @@ struct OnboardingView: View {
                     .foregroundStyle(JColor.ink)
                 Text(state.calibrated
                      ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
-                     : "Makes pointing and window targeting faster")
+                     : "Two 15-second passes \u{00B7} head still, then moving")
                     .font(.system(size: 12))
                     .foregroundStyle(JColor.secondary)
             }

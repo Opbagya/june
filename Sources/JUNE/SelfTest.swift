@@ -151,16 +151,26 @@ enum SelfTest {
     private static func gaze() {
         section("gaze")
 
+        func feature(_ mx: Double, _ my: Double) -> [Double] {
+            var f = [Double](repeating: 0, count: GazeFeatures.dimension)
+            f[0] = 1
+            f[1] = mx
+            f[2] = my
+            f[3] = 0.35
+            f[7] = 0.5
+            f[8] = 0.5
+            f[9] = 0.2
+            return f
+        }
+
         var samples: [GazeSample] = []
-        for i in 0..<48 {
-            for j in 0..<48 {
-                let fx = Double(i) / 47
-                let fy = Double(j) / 47
+        for i in 0..<28 {
+            for j in 0..<28 {
+                let fx = Double(i) / 27
+                let fy = Double(j) / 27
                 let mx = 0.24 + fx * 0.52
                 let my = 0.24 + fy * 0.52
-                samples.append(GazeSample(
-                    features: [1, mx, my, mx * mx, my * my, mx * my, 0, 0.35],
-                    x: fx, y: fy))
+                samples.append(GazeSample(features: feature(mx, my), x: fx, y: fy))
             }
         }
 
@@ -171,7 +181,7 @@ enum SelfTest {
         check("fit error under 2%", fit.rms < 0.02)
 
         func point(_ mx: Double, _ my: Double) -> CGPoint? {
-            fit.model.point([1, mx, my, mx * mx, my * my, mx * my, 0, 0.35])
+            fit.model.point(feature(mx, my))
         }
 
         if let up = point(0.5, 0.30), let down = point(0.5, 0.70) {
@@ -186,8 +196,9 @@ enum SelfTest {
             fail("horizontal probe")
         }
 
-        check("no head position in the feature vector", GazeModel.dimension == 8)
-        check("old models are refused", GazeModel.schema == 2)
+        check("eye patches and head pose are in the vector",
+              GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 154)
+        check("old models are refused", GazeModel.schema == 3)
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(40))) == nil)
 
@@ -195,9 +206,9 @@ enum SelfTest {
 
         // The uncalibrated dot. Direction is the whole point: without this,
         // the first seconds feel broken even though the numbers are fine.
-        let centre = GazeTracker.rough([1, 0.5, 0.5, 0.25, 0.25, 0.25, 0, 0.35])
-        let up = GazeTracker.rough([1, 0.5, 0.32, 0.25, 0.10, 0.16, 0, 0.35])
-        let right = GazeTracker.rough([1, 0.32, 0.5, 0.10, 0.25, 0.16, 0, 0.35])
+        let centre = GazeTracker.rough(feature(0.5, 0.5))
+        let up = GazeTracker.rough(feature(0.5, 0.32))
+        let right = GazeTracker.rough(feature(0.32, 0.5))
         check("rough dot: looking up moves it up", up.y < centre.y - 0.05)
         check("rough dot: gaze right moves it right", right.x > centre.x + 0.05)
     }
@@ -250,6 +261,20 @@ enum SelfTest {
         check("pupil horizontal position", abs(found.x - 0.75) < 0.05)
         check("pupil is high in a high disc", abs(found.y - 0.70) < 0.06)
         check("eye openness", abs(found.open - 0.625) < 0.01)
+
+        // The patch is the part that replaced the centroid. Its darkest cell
+        // must be where the disc is: right of centre, near the top.
+        guard let patch = GazeTracker.patchValues(points: box, pixel: pixel) else {
+            fail("eye patch from synthetic eye")
+            return
+        }
+        check("eye patch has 72 cells", patch.count == 72)
+        if let dark = patch.enumerated().min(by: { $0.element < $1.element }) {
+            let col = dark.offset % GazeFeatures.patchWidth
+            let row = dark.offset / GazeFeatures.patchWidth
+            check("patch puts the pupil right of centre", col >= 6 && col <= 9)
+            check("patch puts the pupil near the top", row <= 3)
+        }
     }
 
     private static func values() {

@@ -46,13 +46,24 @@ final class AppState: ObservableObject {
     func refresh() {
         microphone = Self.micStatus()
         speech = Self.speechStatus()
-        accessibility = AX.isTrusted() ? .granted : .denied
         camera = Self.cameraStatus()
+
+        let now = AX.isTrustedLive() ? Permission.granted : .denied
+        if accessibility != .granted && now == .granted {
+            // They just flipped the switch in System Settings. Coming forward
+            // once, right now, saves a trip to the menu bar — and this is the
+            // only moment it means "you are done", not "you are busy".
+            NSApp.activate(ignoringOtherApps: true)
+            for window in NSApp.windows where window.isVisible {
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        accessibility = now
     }
 
     func startPolling() {
         poll?.invalidate()
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.refresh()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -72,7 +83,10 @@ final class AppState: ObservableObject {
             refresh()
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { _ in
-                DispatchQueue.main.async { self.refresh() }
+                DispatchQueue.main.async {
+                    self.refresh()
+                    self.comeBack()
+                }
             }
         default:
             SystemSettings.open("Privacy_Microphone")
@@ -85,7 +99,10 @@ final class AppState: ObservableObject {
             refresh()
         case .notDetermined:
             SFSpeechRecognizer.requestAuthorization { _ in
-                DispatchQueue.main.async { self.refresh() }
+                DispatchQueue.main.async {
+                    self.refresh()
+                    self.comeBack()
+                }
             }
         default:
             SystemSettings.open("Privacy_SpeechRecognition")
@@ -93,10 +110,12 @@ final class AppState: ObservableObject {
     }
 
     func requestAccessibility() {
-        if AX.isTrusted() {
+        if AX.isTrustedLive() {
             refresh()
         } else {
             _ = AX.isTrusted(prompt: true)
+            // Settings is about to take focus and the user has work to do
+            // there, so this one deliberately does not steal it back.
             SystemSettings.open("Privacy_Accessibility")
         }
     }
@@ -107,10 +126,22 @@ final class AppState: ObservableObject {
             refresh()
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { _ in
-                DispatchQueue.main.async { self.refresh() }
+                DispatchQueue.main.async {
+                    self.refresh()
+                    self.comeBack()
+                }
             }
         default:
             SystemSettings.open("Privacy_Camera")
+        }
+    }
+
+    /// After a system prompt is dismissed, the app is usually behind
+    /// everything. Bring it back so the next row is one click away.
+    private func comeBack() {
+        NSApp.activate(ignoringOtherApps: true)
+        for window in NSApp.windows where window.isVisible {
+            window.makeKeyAndOrderFront(nil)
         }
     }
 

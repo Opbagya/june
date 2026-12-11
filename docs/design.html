@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.5 <span class="sep">/</span> 11 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.6 <span class="sep">/</span> 11 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -728,7 +728,7 @@
   <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
     <li><strong>It covers the corners.</strong> Nine dots cluster in the middle where the fit is already fine. Webcam error is worst at the edges — which is exactly where the menu bar, the dock and the close button live.</li>
     <li><strong>It keeps the eyes in pursuit.</strong> A dot that jumps makes you saccade and then look away. A dot that glides holds your gaze for the whole sweep, so you collect far more usable frames.</li>
-    <li><strong>It feels like a task, not a test.</strong> Twenty-five seconds of following a moving light is tolerable; twenty-five seconds of staring at dots is not.</li>
+    <li><strong>It feels like a task, not a test.</strong> Thirty seconds of following a moving light is tolerable; thirty seconds of staring at dots is not.</li>
   </ul>
   <p>One correction, though: a pure sweep is <em>unlabelled</em> data. You know the target was at a given place, but not precisely which frame corresponded to it — human gaze lags the target by 80–150 ms. So the pattern gets <strong>anchor pauses at every turn</strong>: the light stops for 350 ms at each end, which gives us ground truth, and the sweeps in between give us volume.</p>
 
@@ -832,38 +832,43 @@
       <text x="672" y="508" fill="#64748b" font-size="8.5">coefficients + per-band error only.</text>
       <text x="672" y="522" fill="#64748b" font-size="8.5">No frames, no landmarks, no samples.</text>
     </svg>
-    <figcaption><b>The snake is the recording; the pauses are the labels.</b> Smooth pursuit collects the volume, anchor stops provide ground truth, and cross-correlation recovers the 80–150 ms human lag between the two.</figcaption>
+    <figcaption><b>The snake is the recording; the pauses are the labels.</b> This figure is the original sketch. The shipped calibration runs the same path twice, 15 seconds each: head still, then head moving. The four-phase strip and the “12 features” note below are superseded by the two-pass table further down.</figcaption>
   </figure>
 
-  <h3>The four phases</h3>
+  <h3>The two passes</h3>
   <div class="tablewrap">
   <table>
-    <thead><tr><th>Phase</th><th>What happens</th><th>Duration</th><th>What it buys</th></tr></thead>
+    <thead><tr><th>Pass</th><th>What happens</th><th>Duration</th><th>What it buys</th></tr></thead>
     <tbody>
-      <tr><td>A · Settle</td><td>A dot pulses at the start corner. You just look at it.</td><td>3 s</td><td>Face distance, baseline pose, blink rejection threshold</td></tr>
-      <tr><td>B · Serpentine</td><td>Five full-width sweeps, alternating direction, 350 ms pause at each end.</td><td>≈ 12 s</td><td>10 labelled anchors + dense pursuit samples, corners included</td></tr>
-      <tr><td>C · Centre check</td><td>A slow circle around the middle of the screen.</td><td>4 s</td><td>Per-user noise floor; catches blinks and squints</td></tr>
-      <tr><td>D · Verify</td><td>Three dots appear at random spots. You look; we predict.</td><td>6 s</td><td>Real held-out error; triggers a redo of the worst band</td></tr>
+      <tr><td>A · Head still</td><td>The dot runs the four-row serpentine. You follow it without moving your head.</td><td>15 s</td><td>Eye appearance and pupil position against screen position, with the head held constant</td></tr>
+      <tr><td>B · Head moving</td><td>The same serpentine again. You keep looking at the dot but turn your head slowly with it.</td><td>15 s</td><td>Head pose and its effect on the eye picture, so the fit can subtract head movement instead of confusing it with gaze</td></tr>
     </tbody>
   </table>
   </div>
 
-  <h3>What is actually fitted</h3>
-  <p>Each frame contributes a 12-element feature vector and two labels. The fit is a weighted ridge regression with quadratic terms — webcam gaze is not linear, and the curvature is strongest near the edges, which is precisely why the serpentine's full coverage pays off.</p>
-
-  <div class="formula">
-<span class="d"># per frame, per eye</span>
-<span class="c">f</span> = [ irisΔx<sub>L</sub>, irisΔy<sub>L</sub>, irisΔx<sub>R</sub>, irisΔy<sub>R</sub>,      <span class="d"># 4</span>
-      openness<sub>L</sub>, openness<sub>R</sub>, distance,              <span class="d"># 3</span>
-      yaw, pitch, roll,                              <span class="d"># 3</span>
-      irisΔx<sub>L</sub>·irisΔx<sub>R</sub>, irisΔy<sub>L</sub>·irisΔy<sub>R</sub> ]      <span class="d"># 2 checks</span>
-
-<span class="d"># model</span>
-<span class="a">x</span>, <span class="a">y</span>  =  <span class="e">W</span> · [ 1, f, f<sup>2</sup>, f<sub>i</sub>f<sub>j</sub> ]        <span class="d"># ridge, λ tuned by LOOCV</span>
-      <span class="d">weighted by  confidence × dwellFlag × (1 / residual)</span>
+  <div class="note">
+    <span class="lbl">Cancelled procedures</span>
+    The earlier four-phase sketch — settle, one 12-second sweep, centre-check circle, three-dot verify — was <strong>cancelled</strong> and never built. So was the 25-second single pass. The shipped calibration is the two 15-second passes above. Anchor pauses are still in the path, but they are not used as separate labels; every frame is labelled with the on-screen dot and the fit is checked at the end.
   </div>
 
-  <p>We evaluate with <strong>leave-one-sweep-out</strong>: hide a whole sweep, fit on the other four, and predict the hidden one. That is a much harsher test than leave-one-point-out, because it tests interpolation across the screen rather than next to a known dot. If a band is bad, we redo just that band — not the whole calibration.</p>
+  <h3>What is actually fitted</h3>
+  <p>Each frame contributes a <strong>154-element</strong> vector and two labels. The eye picture is the signal; the head pose is context the fit can subtract.</p>
+
+  <div class="formula">
+<span class="d"># per frame</span>
+<span class="c">f</span> = [ pupilX, pupilY, openness,                  <span class="d"># 3 · eye geometry</span>
+      yaw, pitch, roll,                              <span class="d"># 3 · head pose</span>
+      faceX, faceY, faceWidth,                       <span class="d"># 3 · position</span>
+      eyePatch<sub>L</sub>[12×6], eyePatch<sub>R</sub>[12×6] ]   <span class="d"># 144 · appearance</span>
+
+<span class="d"># model</span>
+<span class="a">x</span>, <span class="a">y</span>  =  <span class="e">W</span> · [ 1, f ]        <span class="d"># ridge on standardised columns</span>
+  </div>
+
+  <p>The eye patches are the part a pupil centroid throws away. As the eye moves, the dark disc lands in a different cell; a blink pulls the upper rows down; a head turn skews the whole patch. All three are different signals, and all three were previously collapsed into one point. The patches are contrast-normalised per eye, so a dim room changes the input less than it changed the old threshold.</p>
+  <p>There is no quadratic expansion any more. With 154 columns, the curvature terms added collinearity without adding information; the head-pose columns do the work the quadratics were meant to do. The fit is evaluated on its own training RMS at the end, and above 13% of the screen it is refused rather than saved.</p>
+
+  <p>We report the fit's average error on the frames it was trained on, as a percentage of the screen. It is a sanity check, not a held-out score: if it is above 13%, the calibration is asked for again rather than saved. A held-out leave-one-sweep-out check is the right next step, but it is not in the build yet.</p>
 
   <h3>Live drift, and re-centring</h3>
   <div class="split">
@@ -887,7 +892,7 @@
 
   <div class="good">
     <span class="lbl">Why this is the right shape</span>
-    It is 25 s, it covers every pixel of the canvas, it produces both labelled anchors and pursuit volume, and it ends with a real verification the user can feel. The only thing stored afterwards is about <b>2 KB of coefficients</b> — no frames, no landmarks, no samples.
+    It is 30 s, it covers every pixel of the canvas twice — once with the head still, once with it moving — and it produces both the eye picture and the head context needed to cancel movement. The only thing stored afterwards is <b>308 coefficients</b>, about 5 KB in <span class="k">UserDefaults</span> — no frames, no landmarks, no samples.
   </div>
 
   <p>For two displays, we calibrate the <strong>union rectangle</strong> once rather than each screen separately: the fit is a function of screen coordinates, so a single model spans both. Only the pixel-to-normalised mapping changes.</p>
@@ -1322,9 +1327,11 @@
   <p><strong>Tried and rejected (v0.5):</strong> going back to 480p. It did not work either — the eyes were harder to hold, and the counter showed it. The theory that 480p was the lighter and equally good choice did not survive contact.</p>
   <p><strong>Now:</strong> 720p is the default while accuracy is being measured, and <span class="k">JUNE_GAZE_PRESET=medium</span> returns to 480p. This is a measurement, not a preference — it should move again only with a number attached, and it has now flip-flopped once, which is a reason to write the number down next time.</p>
 
-  <h3>15.5 · Permission buttons</h3>
-  <p><strong>Cancelled:</strong> a second button label, "Open Settings", for a permission macOS had denied. Two labels for one action is one label too many.</p>
-  <p><strong>Now:</strong> every ungranted row says <strong>Allow</strong>. Accessibility still opens the Settings pane, because macOS has no prompt of its own for it — but the button does not change its name to explain that.</p>
+  <h3>15.5 · Permission buttons, live Accessibility check, and staying on screen</h3>
+  <p><strong>Cancelled:</strong> a second button label, "Open Settings", for a permission macOS had denied. Two words were clunky.</p>
+  <p><strong>Cancelled (v0.6):</strong> calling every ungranted row "Allow" even when macOS has already answered or has no system prompt, and relying on <span class="k">AXIsProcessTrusted()</span> alone to detect when Accessibility was turned on.</p>
+  <p><strong>Now:</strong> rows that have not been asked yet say <strong>Allow</strong>; rows that need System Settings (including Accessibility, or a previously denied prompt) say <strong>Open</strong>; granted rows show <strong>On</strong>. Accessibility is probed live via <span class="k">AX.isTrustedLive()</span> (a harmless <span class="k">kAXFocusedUIElementAttribute</span> check against the system-wide element), because <span class="k">AXIsProcessTrusted()</span> can cache the launch-time <span class="k">false</span> value until the app is relaunched.</p>
+  <p><strong>Also now:</strong> the setup window no longer vanishes behind permission sheets or System Settings. <span class="k">hidesOnDeactivate</span> is <span class="k">false</span>, the app temporarily switches to <span class="k">.regular</span> activation policy while setup is open (returning to <span class="k">.accessory</span> when JUNE starts), mic/speech/camera prompts bring JUNE forward right after dismissal, and flipping Accessibility on in Settings brings the setup window back forward once.</p>
 
   <h3>15.6 · A calibration that can be wrong, and says so</h3>
   <p><strong>Now:</strong> the sweep ends with the average error as a percentage of the screen. Above 13% the model is refused rather than saved, and the canvas says so. A schema number bumps on days like today, which discards older models instead of loading them into a new feature layout.</p>
@@ -1340,11 +1347,20 @@
   <h3>15.8 · Icons — cancelled, the slot stays empty</h3>
   <p><strong>Cancelled:</strong> six generated vector directions (winged J, gothic arch, eye with wings, wing seal, seraph mark, wing cursor). They were drawn, reviewed, and rejected. They are not in the bundle and the files have been removed rather than kept as a tempting leftover.</p>
   <p><strong>Now:</strong> the bundle ships with <em>no</em> <span class="k">AppIcon.icns</span>. Finder shows the blank tile, and that is the intended state. The icon is the owner's decision, either chosen from a hand-picked reference or commissioned, and nothing is generated in the meantime. The menu bar uses an SF Symbol, which is a system glyph, not artwork.</p>
+
+  <h3>15.9 · Gaze, again — eye patches, not one centroid</h3>
+  <p><strong>Cancelled:</strong> the pupil-centroid-only model. It was tidy, it was head-independent by construction, and it could not tell four different things apart: the pupil moving, the lid closing, the head turning, and the eye box changing shape. Everything collapsed into one point, which is why a dot could move while the gaze did not.</p>
+  <p><strong>Now:</strong> the feature vector is Eyeshift's (MIT): pupil-in-eye position, openness, head yaw/pitch/roll, the face box, and <strong>two 12×6 greyscale eye patches</strong> — 154 columns in total. The patch is the signal; the head pose is context the ridge fit subtracts. Ridge runs on standardised columns with a data-scaled penalty, and the model dimension moved from 8 to 154, so the stored schema moved from 2 to 3 and old models are refused.</p>
+  <p><strong>Also now:</strong> two 15-second passes instead of one. The first is head still and teaches eye appearance; the second moves the head and teaches the fit what head movement does to the eye picture. The earlier four-phase sketch and the 25-second single pass are cancelled in §08 and recorded there as cancelled, not silently removed.</p>
+
+  <h3>15.10 · 480p or 720p — measured memory and why 480p is worth retrying now</h3>
+  <p><strong>Measured on this Mac:</strong> running <span class="k">--calibration-demo</span> with <span class="k">JUNE_GAZE_PRESET=high</span> (720p) vs <span class="k">medium</span> (480p) measured <strong>73.6 MB RSS / 4.4% CPU</strong> at 720p vs <strong>73.3 MB RSS / 4.4% CPU</strong> at 480p. A 1280×720 BGRA frame is 3.7 MB vs 1.2 MB at 640×480, and AVFoundation keeps a small buffer pool while Vision reads in place — so the RAM difference is negligible (&lt; 1 MB measured here; at most ~10–20 MB peak).</p>
+  <p><strong>Why 480p is worth retrying now:</strong> the new features are 12×6 patches, not a thresholded blob. At 480p an eye is still about 35×12 pixels, and a 12×6 patch is a bilinear resample of that, so the picture survives the resolution drop in a way the centroid's contrast threshold did not. Let's test 720p with the new Eyeshift-style pipeline first, then test <span class="k">JUNE_GAZE_PRESET=medium</span> (480p) if you want to compare accuracy and responsiveness.</p>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.5 · 11 Dec 2026<br>
-  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · <b>v0.5 adds the instant prior dot and reinstates 720p</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.6 · 11 Dec 2026<br>
+  v0.2 added the serpentine calibration · v0.3 added hands-free voice-first control · v0.4 corrected the gaze model · v0.5 added the instant prior dot and reinstated 720p · <b>v0.6 adopts eye patches and head pose, with a two-pass calibration</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>
