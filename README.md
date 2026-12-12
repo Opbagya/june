@@ -4,9 +4,9 @@ A local, hands-free layer for macOS. Speak, glance, and the Mac does the rest.
 
 No account, no cloud, no recordings. One small menu-bar process.
 
-> Status: `0.1` — voice control, tabs, windows, menus, system values, dictation
-> and a gaze calibration are working. The gaze cursor and magnetic snapping
-> described in the design brief are the next step.
+> Status: `0.30` — voice control, tabs, windows, menus, system values, dictation
+> and eye-tracked pointing are working. Gaze moves a small dot; `open`, `okay`,
+> `click` and `right click` act exactly where you are looking.
 
 ## Run it
 
@@ -42,8 +42,13 @@ language model, no network.
 | Say | What happens |
 | --- | --- |
 | `open Safari` | launches or focuses the app |
+| `open` (looking at an icon or app) | opens the app under the gaze dot |
+| `okay`, `press`, `tap` | presses the button or link under the dot |
+| `click` | left-clicks exactly where the dot is |
+| `right click` | opens the context menu at the dot |
 | `quit Safari` | quits it |
 | `close the window` | presses the focused window's close button |
+| `close Settings` | closes that app's window (use `quit` to end it) |
 | `close the LinkedIn tab` | selects and closes that browser tab |
 | `end the LinkedIn tab` | same |
 | `leave YouTube alone, end the LinkedIn tab` | ignores the first clause, closes the tab |

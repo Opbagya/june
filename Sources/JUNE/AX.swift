@@ -122,6 +122,125 @@ enum AX {
         return false
     }
 
+    // MARK: - Gaze targeting
+
+    /// Gaze coordinates are normalized top-left `[0..1]`. Accessibility and
+    /// CoreGraphics want global pixels measured from the top-left of the
+    /// primary display, which is exactly what this converts to.
+    static func screenPoint(fromGaze p: CGPoint) -> CGPoint? {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let primary = NSScreen.screens.first else { return nil }
+        let screenTop = primary.frame.height - screen.frame.maxY
+        return CGPoint(x: screen.frame.minX + p.x * screen.frame.width,
+                       y: screenTop + p.y * screen.frame.height)
+    }
+
+    static func element(atScreenPoint p: CGPoint) -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &found) == .success else {
+            return nil
+        }
+        return found
+    }
+
+    static func supportsAction(_ el: AXUIElement, _ action: String) -> Bool {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(el, &names) == .success,
+              let list = names as? [String] else { return false }
+        return list.contains(action)
+    }
+
+    /// Climbs from the pixel under the gaze dot to the nearest thing a person
+    /// would call a button: a Dock icon, a link, a tab, a menu item, a file.
+    static func actionableAncestor(_ start: AXUIElement) -> AXUIElement? {
+        let actionableRoles: Set<String> = [
+            "AXButton", "AXMenuItem", "AXMenuBarItem", "AXDockItem", "AXLink",
+            "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+            "AXDisclosureTriangle", "AXSwitch", "AXCell"
+        ]
+        var current: AXUIElement? = start
+        var depth = 0
+        while let el = current, depth < 8 {
+            let r = role(el) ?? ""
+            if actionableRoles.contains(r) || supportsAction(el, kAXPressAction as String) {
+                return el
+            }
+            current = element(attr(el, kAXParentAttribute))
+            depth += 1
+        }
+        return nil
+    }
+
+    /// "Open" — press a Dock icon or file if that is what is under the dot,
+    /// otherwise bring the app that owns that pixel to the front.
+    static func openAtGaze(_ normalized: CGPoint) -> (message: String, anchor: CGPoint?)? {
+        guard let p = screenPoint(fromGaze: normalized),
+              let raw = element(atScreenPoint: p) else { return nil }
+
+        if let target = actionableAncestor(raw) {
+            let r = role(target) ?? ""
+            if r == "AXDockItem" || r == "AXCell" {
+                let label = title(target)
+                if press(target) {
+                    return ("Opened \(label.isEmpty ? "item" : label)",
+                            normalizedCenter(of: target) ?? normalized)
+                }
+            }
+        }
+
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(raw, &pid) == .success,
+              let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        app.activate()
+        let axApp = appElement(pid)
+        if let win = element(attr(axApp, kAXFocusedWindowAttribute)) {
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        }
+        return ("Opened \(app.localizedName ?? "app")",
+                normalizedCenter(of: raw) ?? normalized)
+    }
+
+    /// "Okay" / "press" — prefer the element's own Press action (does not move
+    /// the pointer), and fall back to a real click when the surface is custom.
+    static func pressAtGaze(_ normalized: CGPoint) -> (message: String, anchor: CGPoint?)? {
+        guard let p = screenPoint(fromGaze: normalized),
+              let raw = element(atScreenPoint: p),
+              let target = actionableAncestor(raw) else { return nil }
+        let label = title(target)
+        if press(target) {
+            return (label.isEmpty ? "Pressed" : "Pressed \(label)",
+                    normalizedCenter(of: target) ?? normalized)
+        }
+        return click(atGaze: normalized, right: false)
+    }
+
+    /// "Click" / "right click" — a pointer click exactly where the dot is, so
+    /// apps that draw their own controls behave like a real mouse.
+    static func click(atGaze normalized: CGPoint, right: Bool) -> (message: String, anchor: CGPoint?)? {
+        guard let p = screenPoint(fromGaze: normalized) else { return nil }
+        let source = CGEventSource(stateID: .hidSystemState)
+        let button: CGMouseButton = right ? .right : .left
+        let downType: CGEventType = right ? .rightMouseDown : .leftMouseDown
+        let upType: CGEventType = right ? .rightMouseUp : .leftMouseUp
+        guard let down = CGEvent(mouseEventSource: source, mouseType: downType,
+                                 mouseCursorPosition: p, mouseButton: button),
+              let up = CGEvent(mouseEventSource: source, mouseType: upType,
+                               mouseCursorPosition: p, mouseButton: button) else {
+            return nil
+        }
+        down.post(tap: .cghidEventTap)
+        usleep(22_000)
+        up.post(tap: .cghidEventTap)
+
+        var label = ""
+        if let target = element(atScreenPoint: p).flatMap(actionableAncestor) {
+            let t = title(target)
+            if !t.isEmpty { label = " \(t)" }
+        }
+        return (right ? "Right-clicked\(label)" : "Clicked\(label)", normalized)
+    }
+
     // MARK: - Windows
 
     /// The close control is an attribute of the window, not a place on screen.
@@ -159,8 +278,34 @@ enum AX {
             return Keys.command("m") ? ("Minimised \(label)", nil) : nil
         }
 
-        // Score all running regular apps, giving a strong context boost to apps
-        // that currently have an open unminimized window on screen.
+        guard let winner = bestWindow(matching: query) else { return nil }
+        if let win = winner.window, let hit = minimize(win, label: winner.title) {
+            return hit
+        }
+        if winner.app.hide() {
+            return ("Hid \(winner.title)", nil)
+        }
+        return nil
+    }
+
+    /// "Close Settings" should close the Settings window, not quit the app.
+    /// Quitting stays available through the separate "quit" command.
+    static func closeWindow(matching query: String) -> (message: String, anchor: CGPoint?)? {
+        guard let winner = bestWindow(matching: query), let win = winner.window else { return nil }
+        if let button = element(attr(win, kAXCloseButtonAttribute)) {
+            let anchor = normalizedCenter(of: button)
+            if press(button) { return ("Closed \(winner.title)", anchor) }
+        }
+        winner.app.activate()
+        usleep(60_000)
+        if Keys.command("w") { return ("Closed \(winner.title)", nil) }
+        return nil
+    }
+
+    /// Shared scorer: running regular apps, watching their window titles too,
+    /// with a context boost for apps that have a real window on screen.
+    private static func bestWindow(matching query: String)
+        -> (app: NSRunningApplication, window: AXUIElement?, title: String, score: Int)? {
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && $0.bundleURL?.pathExtension == "app"
         }
@@ -189,13 +334,7 @@ enum AX {
         }
 
         guard let winner = best, winner.score >= 420 else { return nil }
-        if let win = winner.win, let hit = minimize(win, label: winner.title) {
-            return hit
-        }
-        if winner.app.hide() {
-            return ("Hid \(winner.title)", nil)
-        }
-        return nil
+        return (winner.app, winner.win, winner.title, winner.score)
     }
 
     /// Collects live on-screen context: running app names, visible window titles,

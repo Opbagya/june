@@ -176,8 +176,7 @@ final class SpeechEngine {
                 let resultsTask = Task { [weak self] in
                     do {
                         for try await result in transcriber.results {
-                            let text = String(result.text.characters)
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            let text = Self.sanitized(String(result.text.characters))
                             let startSec = result.range.start.seconds
                             let endSec = result.range.end.seconds
                             let isFinal = result.isFinal
@@ -305,7 +304,7 @@ final class SpeechEngine {
 
         if isFinal {
             finalizedEnd = max(finalizedEnd, endSeconds)
-            let remainder = activeTail(of: text, startSeconds: startSeconds)
+            let remainder = activeTail(of: text, startSeconds: startSeconds, endSeconds: endSeconds)
             dispatched = nil
             let first = firstPartialAt
             lastPartial = ""
@@ -321,7 +320,7 @@ final class SpeechEngine {
             dispatched = nil
         }
 
-        let remainder = activeTail(of: text, startSeconds: startSeconds)
+        let remainder = activeTail(of: text, startSeconds: startSeconds, endSeconds: endSeconds)
         if remainder.isEmpty { return }
         currentStart = startSeconds
         currentEnd = endSeconds
@@ -334,10 +333,13 @@ final class SpeechEngine {
         }
     }
 
-    private func activeTail(of raw: String, startSeconds: Double) -> String {
-        guard let d = dispatched, abs(startSeconds - d.start) < 0.25 else {
-            return raw
-        }
+    private func activeTail(of raw: String, startSeconds: Double, endSeconds: Double) -> String {
+        guard let d = dispatched else { return raw }
+        // Only strip words we already acted on when this result belongs to the
+        // same audio range. A genuinely new command that happens to start with
+        // the same words ("volume up" said twice) must still run.
+        let overlaps = startSeconds < d.end + 0.20 && endSeconds > d.start + 0.20
+        guard overlaps else { return raw }
         let dWords = Self.comparableWords(d.text)
         guard !dWords.isEmpty else { return raw }
 
@@ -367,6 +369,23 @@ final class SpeechEngine {
             .split(separator: " ")
             .map { String($0.filter { $0.isLetter || $0.isNumber }) }
             .filter { !$0.isEmpty }
+    }
+
+    /// Dictation segments can begin with a continuation mark left over from the
+    /// previous pause (", open YouTube", ". close finder"). The speaker never
+    /// said it, so strip it before the text reaches the HUD, grammar or a text
+    /// field. Punctuation inside the sentence is left untouched.
+    static func sanitized(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let leading: Set<Character> = [
+            ",", ".", ";", ":", "!", "?", "\u{2026}",
+            "\u{00B7}", "\u{2022}", "-", "\u{2013}", "\u{2014}"
+        ]
+        while let first = s.first, leading.contains(first) {
+            s.removeFirst()
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s
     }
 
     // MARK: - Legacy SFSpeechRecognizer fallback (macOS 14–15)
@@ -433,8 +452,7 @@ final class SpeechEngine {
 
     private func handleLegacy(result: SFSpeechRecognitionResult?, error: Error?) {
         if let result {
-            let text = result.bestTranscription.formattedString
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = Self.sanitized(result.bestTranscription.formattedString)
             if result.isFinal {
                 finishLegacy(text, at: Date())
                 return
@@ -473,7 +491,7 @@ final class SpeechEngine {
         guard segmentActive else { return }
         segmentActive = false
 
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.sanitized(text)
         let first = firstPartialAt
         if !trimmed.isEmpty {
             onFinal?(trimmed, first, now)

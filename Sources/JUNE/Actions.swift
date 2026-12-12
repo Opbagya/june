@@ -20,6 +20,7 @@ final class Actions {
 
     private weak var session: Session?
     private var apps: [(name: String, url: URL)] = []
+    private var lastLaunch: (url: URL, at: Date)?
 
     init(session: Session) {
         self.session = session
@@ -45,6 +46,38 @@ final class Actions {
                 return Outcome(tabHit.message, true, anchor: tabHit.anchor)
             }
             return Outcome("I can't find an app called \(name)", false)
+
+        case .openAtGaze:
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            guard let gaze = session.lastGaze else { return lookAwayOutcome() }
+            guard let hit = AX.openAtGaze(gaze) else {
+                return Outcome("Nothing to open there", false)
+            }
+            return Outcome(hit.message, true, anchor: hit.anchor)
+
+        case .pressAtGaze:
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            guard let gaze = session.lastGaze else { return lookAwayOutcome() }
+            guard let hit = AX.pressAtGaze(gaze) else {
+                return Outcome("Nothing to press there", false)
+            }
+            return Outcome(hit.message, true, anchor: hit.anchor)
+
+        case .clickAtGaze:
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            guard let gaze = session.lastGaze else { return lookAwayOutcome() }
+            guard let hit = AX.click(atGaze: gaze, right: false) else {
+                return Outcome("I can't tell where you're looking", false)
+            }
+            return Outcome(hit.message, true, anchor: hit.anchor)
+
+        case .rightClickAtGaze:
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            guard let gaze = session.lastGaze else { return lookAwayOutcome() }
+            guard let hit = AX.click(atGaze: gaze, right: true) else {
+                return Outcome("I can't tell where you're looking", false)
+            }
+            return Outcome(hit.message, true, anchor: hit.anchor)
 
         case .quitApp(let name):
             return quitApp(name)
@@ -75,10 +108,13 @@ final class Actions {
             return Outcome("I couldn't find that tab", false)
 
         case .closeAppOrTab(let name):
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            if let hit = AX.closeWindow(matching: name) {
+                return Outcome(hit.message, true, anchor: hit.anchor)
+            }
             if let running = runningApp(name, minScore: 620) {
                 return quit(running)
             }
-            guard AX.isTrustedLive() else { return permissionOutcome() }
             if let hit = AX.closeTab(matching: name) {
                 session.journal.record("closing that tab") {
                     Keys.reopenTab() ? "Reopened the tab" : nil
@@ -197,6 +233,7 @@ final class Actions {
         case "chrome":                                        return "google chrome"
         case "brave":                                         return "brave browser"
         case "files":                                         return "finder"
+        case "terminal", "term", "iterm":                     return "iterm2"
         default:                                              return q
         }
     }
@@ -231,6 +268,11 @@ final class Actions {
 
     private func openPlace(_ name: String) -> Outcome? {
         guard let target = specialPlace(name) else { return nil }
+        if let last = lastLaunch, last.url == target.url,
+           Date().timeIntervalSince(last.at) < 6 {
+            return Outcome("Opened \(target.label)", true)
+        }
+        lastLaunch = (target.url, Date())
         NSWorkspace.shared.open(target.url)
         return Outcome("Opened \(target.label)", true)
     }
@@ -280,6 +322,27 @@ final class Actions {
     }
 
     private func launch(_ url: URL) -> Outcome {
+        let name = url.deletingPathExtension().lastPathComponent
+
+        // Chromium "web apps" (YouTube, Gmail, Keep …) live in an
+        // `Apps.localized` folder. Launching the bundle can open the page in
+        // the browser and in the app window at once, so one command ends up
+        // with two tabs. Open the site URL exactly once instead.
+        if let site = webAppSite(url) {
+            if let last = lastLaunch, last.url == site,
+               Date().timeIntervalSince(last.at) < 6 {
+                return Outcome("Opened \(name)", true)
+            }
+            lastLaunch = (site, Date())
+            NSWorkspace.shared.open(site)
+            return Outcome("Opened \(name)", true)
+        }
+
+        // A late duplicate final must never open the same app twice.
+        if let last = lastLaunch, last.url == url, Date().timeIntervalSince(last.at) < 6 {
+            return Outcome("Opened \(name)", true)
+        }
+        lastLaunch = (url, Date())
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
@@ -287,8 +350,16 @@ final class Actions {
                 NSLog("JUNE: launch failed \(error.localizedDescription)")
             }
         }
-        let name = url.deletingPathExtension().lastPathComponent
         return Outcome("Opened \(name)", true)
+    }
+
+    /// The page a Chromium web-app bundle points at, if this is one.
+    private func webAppSite(_ url: URL) -> URL? {
+        guard url.path.contains("Apps.localized"),
+              let bundle = Bundle(url: url),
+              let raw = bundle.object(forInfoDictionaryKey: "CrAppModeShortcutURL") as? String,
+              let site = URL(string: raw) else { return nil }
+        return site
     }
 
     private func quitApp(_ name: String) -> Outcome {
@@ -375,6 +446,10 @@ final class Actions {
 
     private func permissionOutcome() -> Outcome {
         Outcome("Accessibility permission is off", false)
+    }
+
+    private func lookAwayOutcome() -> Outcome {
+        Outcome("Look at the screen so I can see where you mean", false)
     }
 
     private func lockScreen() -> Outcome {

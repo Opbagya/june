@@ -2,6 +2,10 @@ import Foundation
 
 enum Intent {
     case openApp(String)
+    case openAtGaze
+    case pressAtGaze
+    case clickAtGaze
+    case rightClickAtGaze
     case quitApp(String)
     case minimize(String?)
     case closeWindow
@@ -148,6 +152,14 @@ enum Grammar {
             }
         }
 
+        // Pointer commands act where the gaze dot is.
+        if s == "right click" || s == "right-click" || s == "secondary click" {
+            return .rightClickAtGaze
+        }
+        if s == "left click" || s == "left-click" {
+            return .clickAtGaze
+        }
+
         // Continuous adjustment: "more", "a bit less", "turn it up".
         if let delta = adjustment(s) { return .adjust(delta) }
 
@@ -162,7 +174,10 @@ enum Grammar {
                 return .newTab
             }
             let target = cleanTarget(rawTarget)
-            if target.isEmpty { return nil }
+            if target.isEmpty { return .openAtGaze }
+            if ["it", "this", "that", "here", "there"].contains(target) {
+                return .openAtGaze
+            }
             return .openApp(target)
 
         case "go":
@@ -207,11 +222,23 @@ enum Grammar {
 
         case "click":
             let target = rest(1)
-            guard !target.isEmpty else { return nil }
+            let cleaned = cleanTarget(target)
+            if cleaned.isEmpty { return target.isEmpty ? .clickAtGaze : nil }
+            if ["it", "this", "that", "here", "there"].contains(cleaned) {
+                return .clickAtGaze
+            }
             let openOnly = target.hasSuffix(" menu")
             var name = openOnly ? String(target.dropLast(5)) : target
             name = cleanTarget(name)
             return .clickMenu(name, openOnly: openOnly)
+
+        case "okay", "ok", "press", "tap", "select":
+            let target = cleanTarget(rest(1))
+            if target.isEmpty || ["it", "this", "that", "here", "there",
+                                  "button", "this button", "that button"].contains(target) {
+                return .pressAtGaze
+            }
+            return nil
 
         case "show":
             let target = rest(1)

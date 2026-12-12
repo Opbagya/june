@@ -123,6 +123,29 @@ enum SelfTest {
             return false
         }
 
+        // Gaze-pointed commands: bare verbs act where the dot is.
+        expectIntent("open") { if case .openAtGaze = $0 { return true }; return false }
+        expectIntent("open this") { if case .openAtGaze = $0 { return true }; return false }
+        expectIntent("okay") { if case .pressAtGaze = $0 { return true }; return false }
+        expectIntent("ok") { if case .pressAtGaze = $0 { return true }; return false }
+        expectIntent("press") { if case .pressAtGaze = $0 { return true }; return false }
+        expectIntent("press it") { if case .pressAtGaze = $0 { return true }; return false }
+        expectIntent("press this button") { if case .pressAtGaze = $0 { return true }; return false }
+        expectIntent("click") { if case .clickAtGaze = $0 { return true }; return false }
+        expectIntent("click here") { if case .clickAtGaze = $0 { return true }; return false }
+        expectIntent("right click") { if case .rightClickAtGaze = $0 { return true }; return false }
+        expectIntent("right-click") { if case .rightClickAtGaze = $0 { return true }; return false }
+        expectIntent("open youtube") {
+            if case .openApp(let name) = $0 { return name == "youtube" }
+            return false
+        }
+
+        // Dictation segments sometimes start with a stray continuation comma.
+        check("leading comma is stripped", SpeechEngine.sanitized(", open YouTube") == "open YouTube")
+        check("leading period is stripped", SpeechEngine.sanitized(". close finder") == "close finder")
+        check("repeated marks are stripped", SpeechEngine.sanitized(" , . okay") == "okay")
+        check("inner punctuation is kept", SpeechEngine.sanitized("open, please") == "open, please")
+
         check("conversation is not a command", Grammar.parse("what is the weather tomorrow") == nil)
         check("normalize strips wake word", Grammar.normalize("Hey June, open Safari.") == "open safari")
         check("number words", Grammar.parse("volume fifty") != nil)

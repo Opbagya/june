@@ -152,7 +152,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.29 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.30 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1532,11 +1532,16 @@
   <h3>15.34 · Touchscreen / lid-tap feature removed for now; standalone <span class="k">Gaze-Tracker</span> repo extracted</h3>
   <p><strong>Cancelled (v0.29):</strong> the entire lid-tap / screen-touch subsystem (<span class="k">CameraShakeDetector</span>, <span class="k">MicThumpDetector</span>, <span class="k">TapFusion</span>, <span class="k">AX.touchAt</span>, <span class="k">Session.stablePreTapGaze</span>, and the <em>Lid Tap Touch</em> menu bar toggle) is removed from JUNE for now so camera and audio pipelines remain purely focused on gaze and voice control.</p>
   <p><strong>Extracted:</strong> the exact calibrated eye-tracking engine (<span class="k">GazeTracker</span>, 2-test <span class="k">CalibrationController</span>, <span class="k">EdgeReachAssist</span>, <span class="k">PostureRecalibrator</span>, and <span class="k">GazeOverlay</span>) is now packaged separately in the private repository <span class="k">Opbagya/Gaze-Tracker</span> as both a SwiftPM library (<span class="k">GazeTrackerKit</span>) and an AI integration skill (<span class="k">SKILL.md</span>).</p>
+  <h3>15.35 · Recording review fixes: clean transcripts, single launches, gaze-pointed pointer commands</h3>
+  <p><strong>Stray leading comma (v0.30):</strong> the on-device <span class="k">DictationTranscriber</span> often starts a segment with a continuation mark left over from the previous pause (<span class="k">, open YouTube</span>, <span class="k">. close finder</span>). <span class="k">SpeechEngine.sanitized</span> trims those boundary marks before the text reaches the HUD, grammar or a text field, while punctuation inside a sentence is left alone.</p>
+  <p><strong>Duplicate YouTube (v0.30):</strong> a late final result could re-dispatch an utterance that had already run, and the second launch opened another YouTube tab. <span class="k">SpeechEngine.activeTail</span> now strips already-acted words only when the new result's audio range actually overlaps the dispatched range, so a genuinely repeated command still runs. <span class="k">Actions.launch</span> additionally refuses to launch the same bundle twice inside 6 seconds. Chromium web apps (YouTube, Gmail, Keep) are now opened as a single site tab via their <span class="k">CrAppModeShortcutURL</span> instead of launching the <span class="k">app_mode_loader</span> bundle, which could open the page twice.</p>
+  <p><strong>Gaze-pointed pointer commands (v0.30):</strong> <span class="k">AX.screenPoint(fromGaze:)</span> converts the normalized dot into global pixels and <span class="k">AXUIElementCopyElementAtPosition</span> finds the element underneath. Bare <em>open</em> presses a Dock icon or file and otherwise brings the owning app forward; <em>okay</em>, <em>press</em> and <em>tap</em> press the element under the dot without moving the pointer; <em>click</em> and <em>right click</em> post a real mouse click exactly at the dot, so a context menu opens where you are looking. <em>Okay</em> never falls back to a raw click, so ordinary conversation cannot press random pixels.</p>
+  <p><strong>Close means close (v0.30):</strong> <em>close Settings</em> now closes that app's window (<span class="k">AX.closeWindow</span>) instead of quitting it; <em>quit</em> remains the way to end an app. <em>Terminal</em> and <em>term</em> alias to <span class="k">iTerm2</span>.</p>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.29 · 12 Dec 2026<br>
-  v0.2–v0.28 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, Angel icon &amp; menu bar emblem, Dock persistence, patient voice endpointer, 5% adjustments, <span class="k">new-base-v3</span>, <span class="k">EdgeReachAssist</span>, and <span class="k">PostureRecalibrator</span> · <b>v0.29 removes screen-touch detection and extracts the eye-tracking stack into <span class="k">Opbagya/Gaze-Tracker</span></b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.30 · 12 Dec 2026<br>
+  v0.2–v0.28 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, Angel icon &amp; menu bar emblem, Dock persistence, patient voice endpointer, 5% adjustments, <span class="k">new-base-v3</span>, <span class="k">EdgeReachAssist</span>, and <span class="k">PostureRecalibrator</span> · <b>v0.29 removes screen-touch detection and extracts the eye-tracking stack into <span class="k">Opbagya/Gaze-Tracker</span>; v0.30 fixes stray leading commas, duplicate app launches, and adds gaze-pointed open/okay/click/right-click</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>
