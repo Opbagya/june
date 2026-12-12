@@ -310,6 +310,22 @@ enum SelfTest {
         check("edge-reach carries sustained left gaze to outer bezel", pushedLeft.x < 0.02)
         let returned = assist.apply(CGPoint(x: 0.32, y: 0.50), now: tBase.addingTimeInterval(0.92))
         check("edge-reach releases immediately when looking back center", returned.x > 0.30)
+
+        // 1°-2° lid/laptop move triggers background recalibration without touching stationary gaze.
+        var recal = PostureRecalibrator()
+        let basePose = PostureRecalibrator.Pose(faceX: 0.50, faceY: 0.45, faceWidth: 0.22, pitch: 0)
+        _ = recal.feed(pose: basePose, rawGaze: CGPoint(x: 0.25, y: 0.48), now: tBase)
+        check("stationary off-center reading keeps offset zero", recal.offset == .zero)
+
+        let tiltedPose = PostureRecalibrator.Pose(faceX: 0.50, faceY: 0.475, faceWidth: 0.22, pitch: 0)
+        var gotNotice = false
+        for step in 1...120 {
+            let t = tBase.addingTimeInterval(Double(step) * 0.06)
+            if recal.feed(pose: tiltedPose, rawGaze: CGPoint(x: 0.50, y: 0.24), now: t) != nil {
+                gotNotice = true
+            }
+        }
+        check("1.5 deg lid tilt triggers background recalibration", gotNotice && recal.offset.y > 0.03)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,

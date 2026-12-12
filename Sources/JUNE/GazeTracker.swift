@@ -447,6 +447,147 @@ struct EdgeReachAssist {
     }
 }
 
+/// Detects genuine 1°–2° lid-angle or laptop-position changes on the desktop
+/// without modifying `GazeModel` or calibration math, and runs a short
+/// background recalibration window once the new position settles.
+struct PostureRecalibrator {
+    struct Pose: Equatable {
+        var faceX: Double
+        var faceY: Double
+        var faceWidth: Double
+        var pitch: Double
+    }
+
+    private(set) var offset: CGPoint = .zero
+    private var slow: Pose?
+    private var settled: Pose?
+    private var movingSince: Date?
+    private var recalibrateUntil: Date = .distantPast
+    private var lastNoticeAt: Date = .distantPast
+    private var horizontalMoved = false
+    private var hudVisibleUntil: Date = .distantPast
+
+    private var steadyAnchor: CGPoint?
+    private var steadySince: Date = .distantPast
+    private var fixationMean: CGPoint?
+    private var fixationTicks = 0
+
+    mutating func reset() {
+        offset = .zero
+        slow = nil
+        settled = nil
+        movingSince = nil
+        recalibrateUntil = .distantPast
+        horizontalMoved = false
+        hudVisibleUntil = .distantPast
+        steadyAnchor = nil
+        fixationMean = nil
+        fixationTicks = 0
+    }
+
+    mutating func notifyHUDVisible(at date: Date) {
+        hudVisibleUntil = date.addingTimeInterval(2.0)
+    }
+
+    mutating func feed(pose cur: Pose, rawGaze: CGPoint, now: Date) -> String? {
+        guard cur.faceWidth > 0.04 else { return nil }
+
+        if let prev = slow {
+            let a = 0.035
+            slow = Pose(
+                faceX: prev.faceX + (cur.faceX - prev.faceX) * a,
+                faceY: prev.faceY + (cur.faceY - prev.faceY) * a,
+                faceWidth: prev.faceWidth + (cur.faceWidth - prev.faceWidth) * a,
+                pitch: prev.pitch + (cur.pitch - prev.pitch) * a
+            )
+        } else {
+            slow = cur
+            settled = cur
+            return nil
+        }
+
+        guard let s = slow, let base = settled else { return nil }
+        var notice: String?
+
+        // ~1° lid tilt ≈ 0.015 in normalized faceY on a 55° FOV webcam.
+        let dy = abs(s.faceY - base.faceY)
+        let dx = abs(s.faceX - base.faceX)
+        let dw = abs(s.faceWidth - base.faceWidth)
+        let dp = abs(s.pitch - base.pitch)
+
+        if dy >= 0.015 || dx >= 0.025 || dw >= 0.016 || dp >= 0.030 {
+            if movingSince == nil {
+                movingSince = now
+            } else if now.timeIntervalSince(movingSince!) >= 0.9,
+                      abs(cur.faceY - s.faceY) < 0.014,
+                      abs(cur.faceX - s.faceX) < 0.018 {
+                horizontalMoved = dx >= 0.030
+                settled = s
+                movingSince = nil
+                recalibrateUntil = now.addingTimeInterval(12.0)
+                fixationMean = nil
+                fixationTicks = 0
+                if now.timeIntervalSince(lastNoticeAt) >= 10.0 {
+                    lastNoticeAt = now
+                    notice = "Laptop moved \u{00B7} adjusting gaze"
+                }
+            }
+        } else {
+            movingSince = nil
+        }
+
+        // Only adapt during the 12s window right after a genuine lid/laptop shift
+        // (never drifts during normal stationary reading/browsing).
+        guard now < recalibrateUntil else { return notice }
+
+        let pt = CGPoint(x: rawGaze.x + offset.x, y: rawGaze.y + offset.y)
+        if let anchor = steadyAnchor, hypot(pt.x - anchor.x, pt.y - anchor.y) <= 0.045 {
+            steadyAnchor = CGPoint(x: anchor.x * 0.8 + pt.x * 0.2,
+                                   y: anchor.y * 0.8 + pt.y * 0.2)
+        } else {
+            steadyAnchor = pt
+            steadySince = now
+            return notice
+        }
+        guard now.timeIntervalSince(steadySince) >= 0.35 else { return notice }
+
+        // If user glances at the top-center HUD notification, snap cleanly to it.
+        if now < hudVisibleUntil,
+           pt.x >= 0.25, pt.x <= 0.75, pt.y <= 0.36 {
+            offset.y = min(0.20, max(-0.20, offset.y + (0.04 - pt.y) * 0.22))
+            if horizontalMoved {
+                offset.x = min(0.10, max(-0.10, offset.x + (0.50 - pt.x) * 0.14))
+            }
+            return notice
+        }
+
+        guard pt.x >= 0.08, pt.x <= 0.92, pt.y >= 0.02, pt.y <= 0.96 else { return notice }
+        if let fm = fixationMean {
+            fixationMean = CGPoint(x: fm.x + (pt.x - fm.x) * 0.07,
+                                   y: fm.y + (pt.y - fm.y) * 0.07)
+        } else {
+            fixationMean = pt
+        }
+        fixationTicks += 1
+        guard fixationTicks % 10 == 0, let fm = fixationMean else { return notice }
+
+        offset.y = min(0.20, max(-0.20, offset.y + (0.48 - fm.y) * 0.20))
+        if horizontalMoved {
+            offset.x = min(0.10, max(-0.10, offset.x + (0.50 - fm.x) * 0.12))
+        }
+        return notice
+    }
+
+    mutating func reinforce(target: CGPoint, rawGaze: CGPoint) {
+        let cur = CGPoint(x: rawGaze.x + offset.x, y: rawGaze.y + offset.y)
+        let dx = target.x - cur.x
+        let dy = target.y - cur.y
+        guard hypot(dx, dy) <= 0.18 else { return }
+        offset.x = min(0.10, max(-0.10, offset.x + dx * 0.18))
+        offset.y = min(0.20, max(-0.20, offset.y + dy * 0.18))
+    }
+}
+
 // MARK: - Tracker
 
 /// Low-resolution camera frames in, a coarse screen point out. Frames are
@@ -477,6 +618,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     }()
     private var shakeTracker = CameraShakeDetector()
     private var edgeAssist = EdgeReachAssist()
+    private var postureRecal = PostureRecalibrator()
+    private var lastRawPoint: CGPoint?
+    private var lastRawAt: Date = .distantPast
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
@@ -519,12 +663,33 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.smoothed = nil
             self.recent.removeAll()
             self.edgeAssist.reset()
+            self.postureRecal.reset()
         }
     }
 
-    func reinforceTarget(_ screenTarget: CGPoint) {}
-    func notifyHUDVisible(at date: Date = Date()) {}
-    func recenterToPoint(_ target: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> Bool { false }
+    func reinforceTarget(_ screenTarget: CGPoint) {
+        queue.async { [weak self] in
+            guard let self, self.fitted, !self.collecting,
+                  let raw = self.lastRawPoint,
+                  Date().timeIntervalSince(self.lastRawAt) < 0.9 else { return }
+            self.postureRecal.reinforce(target: screenTarget, rawGaze: raw)
+        }
+    }
+
+    func notifyHUDVisible(at date: Date = Date()) {
+        queue.async {
+            self.postureRecal.notifyHUDVisible(at: date)
+        }
+    }
+
+    func recenterToPoint(_ target: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> Bool {
+        queue.sync {
+            guard fitted, !collecting, let raw = lastRawPoint,
+                  Date().timeIntervalSince(lastRawAt) < 1.2 else { return false }
+            postureRecal.reinforce(target: target, rawGaze: raw)
+            return true
+        }
+    }
 
     // MARK: Camera
 
@@ -794,6 +959,14 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             DispatchQueue.main.async { self.onGaze?(nil, false, true) }
             return
         }
+        let pose = faces.first.map {
+            PostureRecalibrator.Pose(
+                faceX: Double($0.boundingBox.midX),
+                faceY: Double($0.boundingBox.midY),
+                faceWidth: Double($0.boundingBox.width),
+                pitch: $0.pitch?.doubleValue ?? 0
+            )
+        }
 
         frames += 1
         recentFeatures.append(features)
@@ -853,9 +1026,22 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
 
         // Pure new-base-v2 (7cdbc0e) gaze mapping straight away, plus desktop
-        // bezel edge-reach assist when holding gaze near any of the 4 sides.
+        // 1°-2° lid/laptop-move background offset + 4-side bezel edge reach.
         let provisional = !fitted
-        let raw = model?.point(features) ?? Self.rough(features, extent: liveExtent ?? .default)
+        let baseRaw = model?.point(features) ?? Self.rough(features, extent: liveExtent ?? .default)
+        lastRawPoint = baseRaw
+        lastRawAt = now
+
+        var raw = baseRaw
+        if fitted && !collecting {
+            if let pose, let notice = postureRecal.feed(pose: pose, rawGaze: baseRaw, now: now) {
+                DispatchQueue.main.async { self.onPostureAdjusted?(notice) }
+            }
+            raw = CGPoint(
+                x: min(1, max(0, baseRaw.x + postureRecal.offset.x)),
+                y: min(1, max(0, baseRaw.y + postureRecal.offset.y))
+            )
+        }
         var point = smooth(raw)
         if fitted && !collecting {
             point = edgeAssist.apply(point, now: now)
