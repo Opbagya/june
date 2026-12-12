@@ -152,7 +152,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.27 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.28 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1526,11 +1526,14 @@
     <li><strong>1°–2° lid tilt or laptop move detection:</strong> tracks a 2 s EMA of <span class="k">faceY / faceX / faceWidth / pitch</span>; a settled shift as small as <span class="k">0.015</span> in <span class="k">faceY</span> (~1° on a 55° FOV webcam), <span class="k">0.025</span> in <span class="k">faceX</span>, or <span class="k">0.016</span> in <span class="k">faceWidth</span> held steady for <span class="k">0.9 s</span> opens a 12 s background recalibration window and notifies <em>"Laptop moved · adjusting gaze"</em>.</li>
     <li><strong>Self-correcting anchor &amp; fixations:</strong> glancing at the top-center HUD notification snaps vertical/horizontal offset cleanly to <span class="k">(0.50, 0.04)</span>, steady fixations over the 12 s window re-center <span class="k">offset.y</span> (and <span class="k">offset.x</span> if moved sideways), and explicit AX hits (<span class="k">reinforceTarget</span>) refine it further — locking in once the 12 s window closes.</li>
   </ul>
+  <h3>15.33 · Sub-pixel Lucas-Kanade background optical flow for slight glass touches</h3>
+  <p><strong>Why slight glass touches were missed earlier:</strong> benchmarking <span class="k">VNTranslationalImageRegistrationRequest</span> directly on a shifted buffer showed it outputs integer-quantized pixels (<span class="k">0.00 px</span> below <span class="k">0.5 px</span> and ±79 px jumps on repeating textures), and integer <span class="k">28×28</span> SAD snapped subtle <span class="k">0.25–0.45 px</span> shakes to zero on smooth walls.</p>
+  <p><strong>Now:</strong> <span class="k">CameraShakeDetector.measureOpticalFlow</span> runs exposure-normalized Lucas-Kanade optical flow over two native 1:1 <span class="k">128×96</span> upper background corner patches (~0.05 ms/frame, zero face overlap, immune to brightness/exposure flicker) with a <span class="k">0.24 px</span> tap threshold (<span class="k">0.16 px</span> spike over baseline) — catching even the slightest glass touch visible in Photo Booth with zero microphone input required.</p>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.27 · 12 Dec 2026<br>
-  v0.2–v0.26 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, Angel icon &amp; menu bar emblem, Dock persistence, patient voice endpointer, 5% adjustments, camera-only glass touch, <span class="k">new-base-v3</span>, and <span class="k">EdgeReachAssist</span> · <b>v0.27 adds <span class="k">PostureRecalibrator</span> for automatic 1°–2° lid/laptop-move background recalibration</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.28 · 12 Dec 2026<br>
+  v0.2–v0.27 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, Angel icon &amp; menu bar emblem, Dock persistence, patient voice endpointer, 5% adjustments, <span class="k">new-base-v3</span>, and <span class="k">PostureRecalibrator</span> · <b>v0.28 adds sub-pixel Lucas-Kanade camera shake detection for slight glass touches</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

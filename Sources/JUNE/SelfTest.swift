@@ -443,6 +443,31 @@ enum SelfTest {
               !fusion.recordCamera(at: t1.addingTimeInterval(0.35), strength: 1.5))
         check("silent rigid corner-shake burst fires after cooldown",
               fusion.recordCamera(at: t1.addingTimeInterval(0.8), strength: 1.4, rigidBurst: true))
+
+        // Optical-flow slight-touch detector (exposure-immune sub-pixel background shift).
+        let fw = 64, fh = 48
+        func flowPatch(sx: Double, sy: Double, bias: Double = 0) -> [UInt8] {
+            var b = [UInt8](repeating: 0, count: fw * fh)
+            for y in 0..<fh {
+                for x in 0..<fw {
+                    let fx = Double(x) - sx
+                    let fy = Double(y) - sy
+                    let v = bias + 140.0 + 30.0 * tanh((fx - 28.0) / 2.5) + 18.0 * sin(fy * 0.16)
+                    b[y * fw + x] = UInt8(min(255, max(0, v)))
+                }
+            }
+            return b
+        }
+        let fRef = flowPatch(sx: 0, sy: 0)
+        let fExp = flowPatch(sx: 0, sy: 0, bias: 8)
+        let fSlight = flowPatch(sx: 0.35, sy: 0.15)
+        let fOpp = flowPatch(sx: -0.35, sy: -0.15)
+        let expRes = CameraShakeDetector.measureOpticalFlow(prevL: fRef, prevR: fRef, curL: fExp, curR: fExp, w: fw, h: fh)
+        check("optical flow ignores exposure jump with zero motion", expRes.shift < 0.05)
+        let slightRes = CameraShakeDetector.measureOpticalFlow(prevL: fRef, prevR: fRef, curL: fSlight, curR: fSlight, w: fw, h: fh)
+        check("optical flow catches slight 0.35px glass touch", slightRes.shift > 0.25 && slightRes.rigid)
+        let oppFlow = CameraShakeDetector.measureOpticalFlow(prevL: fRef, prevR: fRef, curL: fSlight, curR: fOpp, w: fw, h: fh)
+        check("optical flow rejects opposing non-rigid corner motion", !oppFlow.rigid)
     }
 
     private static func values() {
