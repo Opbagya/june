@@ -354,30 +354,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusItem()
     }
 
-    private static func menuBarSeraphImage() -> NSImage? {
-        guard let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
-              let img = NSImage(contentsOf: url) else {
-            return nil
+    private static func menuBarSeraphImage() -> NSImage {
+        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            NSColor.black.setFill()
+            NSColor.black.setStroke()
+
+            let cx: CGFloat = 9.0
+            let cy: CGFloat = 9.0
+
+            func mirrorWing(_ pts: [(CGFloat, CGFloat)]) {
+                let r = NSBezierPath()
+                for (i, p) in pts.enumerated() {
+                    let pt = NSPoint(x: p.0, y: p.1)
+                    if i == 0 { r.move(to: pt) } else { r.line(to: pt) }
+                }
+                r.close()
+                r.fill()
+
+                let l = NSBezierPath()
+                for (i, p) in pts.enumerated() {
+                    let pt = NSPoint(x: 18.0 - p.0, y: p.1)
+                    if i == 0 { l.move(to: pt) } else { l.line(to: pt) }
+                }
+                l.close()
+                l.fill()
+            }
+
+            // Three crisp swept wing pairs (bold at 18pt Retina with clean air gaps)
+            mirrorWing([(11.6, 12.1), (16.4, 15.8), (15.1, 13.0), (12.4, 11.2)])
+            mirrorWing([(12.9, 9.7),  (17.5, 11.4), (16.8, 9.0),  (12.9, 8.2)])
+            mirrorWing([(12.0, 7.1),  (15.2, 3.2),  (13.2, 3.4),  (10.8, 5.9)])
+
+            // Crisp orbital ring
+            let ringR: CGFloat = 3.8
+            let ring = NSBezierPath(ovalIn: NSRect(x: cx - ringR, y: cy - ringR,
+                                                   width: ringR * 2, height: ringR * 2))
+            ring.lineWidth = 1.2
+            ring.stroke()
+
+            // Crisp almond eye
+            let eye = NSBezierPath()
+            eye.move(to: NSPoint(x: cx - 2.6, y: cy))
+            eye.curve(to: NSPoint(x: cx + 2.6, y: cy),
+                      controlPoint1: NSPoint(x: cx - 1.1, y: cy + 1.85),
+                      controlPoint2: NSPoint(x: cx + 1.1, y: cy + 1.85))
+            eye.curve(to: NSPoint(x: cx - 2.6, y: cy),
+                      controlPoint1: NSPoint(x: cx + 1.1, y: cy - 1.85),
+                      controlPoint2: NSPoint(x: cx - 1.1, y: cy - 1.85))
+            eye.close()
+            eye.lineWidth = 1.05
+            eye.stroke()
+
+            // Center pupil dot
+            let pr: CGFloat = 0.95
+            NSBezierPath(ovalIn: NSRect(x: cx - pr, y: cy - pr, width: pr * 2, height: pr * 2)).fill()
+            return true
         }
-        img.size = NSSize(width: 18, height: 18)
         img.isTemplate = true
         return img
     }
 
     private func updateStatusItem() {
+        statusItem.button?.alphaValue = 1.0
         if state.running && !session.listening {
             statusItem.button?.image = NSImage(systemSymbolName: "waveform.slash", accessibilityDescription: "JUNE")
-            statusItem.button?.alphaValue = 1.0
         } else if state.running && session.dictating {
             statusItem.button?.image = NSImage(systemSymbolName: "text.cursor", accessibilityDescription: "JUNE")
-            statusItem.button?.alphaValue = 1.0
-        } else if let brandIcon = Self.menuBarSeraphImage() {
-            statusItem.button?.image = brandIcon
-            statusItem.button?.alphaValue = state.running ? 1.0 : 0.62
         } else {
-            let fallback = state.running ? "waveform" : "circle.dashed"
-            statusItem.button?.image = NSImage(systemSymbolName: fallback, accessibilityDescription: "JUNE")
-            statusItem.button?.alphaValue = 1.0
+            statusItem.button?.image = Self.menuBarSeraphImage()
         }
         statusItem.button?.toolTip = "JUNE"
         statusItem.menu = buildMenu()
