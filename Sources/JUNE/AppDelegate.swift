@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.speech.start()
         startGazeIfReady()
         onboarding?.window?.orderOut(nil)
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.regular)
         if state.accessibility == .granted {
             session.say("JUNE is running \u{2014} try \u{201C}open Brave Browser\u{201D}",
                         style: .success, hold: 3)
@@ -355,54 +355,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func menuBarSeraphImage() -> NSImage {
-        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+        let img = NSImage(size: NSSize(width: 24, height: 18), flipped: false) { _ in
             NSColor.black.setFill()
             NSColor.black.setStroke()
 
-            let cx: CGFloat = 9.0
+            let cx: CGFloat = 12.0
             let cy: CGFloat = 9.0
 
-            func mirrorWing(_ pts: [(CGFloat, CGFloat)]) {
-                let r = NSBezierPath()
-                for (i, p) in pts.enumerated() {
-                    let pt = NSPoint(x: p.0, y: p.1)
-                    if i == 0 { r.move(to: pt) } else { r.line(to: pt) }
-                }
-                r.close()
-                r.fill()
-
-                let l = NSBezierPath()
-                for (i, p) in pts.enumerated() {
-                    let pt = NSPoint(x: 18.0 - p.0, y: p.1)
-                    if i == 0 { l.move(to: pt) } else { l.line(to: pt) }
-                }
-                l.close()
-                l.fill()
+            func mirrored(_ build: (NSBezierPath) -> Void) {
+                let p = NSBezierPath()
+                build(p)
+                p.fill()
+                let lp = p.copy() as! NSBezierPath
+                lp.transform(using: AffineTransform(scaleByX: -1, byY: 1))
+                lp.transform(using: AffineTransform(translationByX: 24, byY: 0))
+                lp.fill()
             }
 
-            // Three crisp swept wing pairs (bold at 18pt Retina with clean air gaps)
-            mirrorWing([(11.6, 12.1), (16.4, 15.8), (15.1, 13.0), (12.4, 11.2)])
-            mirrorWing([(12.9, 9.7),  (17.5, 11.4), (16.8, 9.0),  (12.9, 8.2)])
-            mirrorWing([(12.0, 7.1),  (15.2, 3.2),  (13.2, 3.4),  (10.8, 5.9)])
+            // Four sweeping feathered angel wing pairs (matching JUNE's Seraph mark)
+            mirrored { p in
+                p.move(to: NSPoint(x: 14.3, y: 12.1))
+                p.curve(to: NSPoint(x: 20.6, y: 16.5), controlPoint1: NSPoint(x: 16.0, y: 14.4), controlPoint2: NSPoint(x: 18.6, y: 16.1))
+                p.curve(to: NSPoint(x: 17.2, y: 13.5), controlPoint1: NSPoint(x: 19.6, y: 14.5), controlPoint2: NSPoint(x: 18.5, y: 13.8))
+                p.line(to: NSPoint(x: 19.3, y: 13.8))
+                p.curve(to: NSPoint(x: 16.3, y: 12.0), controlPoint1: NSPoint(x: 18.3, y: 12.5), controlPoint2: NSPoint(x: 17.3, y: 12.1))
+                p.line(to: NSPoint(x: 18.0, y: 12.1))
+                p.curve(to: NSPoint(x: 14.8, y: 11.1), controlPoint1: NSPoint(x: 17.0, y: 11.2), controlPoint2: NSPoint(x: 15.8, y: 11.0))
+                p.close()
+            }
+            mirrored { p in
+                p.move(to: NSPoint(x: 15.8, y: 9.8))
+                p.curve(to: NSPoint(x: 23.0, y: 12.2), controlPoint1: NSPoint(x: 18.3, y: 10.6), controlPoint2: NSPoint(x: 21.0, y: 11.7))
+                p.curve(to: NSPoint(x: 18.9, y: 9.8), controlPoint1: NSPoint(x: 21.5, y: 10.4), controlPoint2: NSPoint(x: 20.2, y: 9.9))
+                p.line(to: NSPoint(x: 21.4, y: 9.8))
+                p.curve(to: NSPoint(x: 17.8, y: 8.3), controlPoint1: NSPoint(x: 20.0, y: 8.6), controlPoint2: NSPoint(x: 18.9, y: 8.4))
+                p.line(to: NSPoint(x: 19.6, y: 8.1))
+                p.curve(to: NSPoint(x: 15.5, y: 7.7), controlPoint1: NSPoint(x: 18.2, y: 7.5), controlPoint2: NSPoint(x: 16.7, y: 7.5))
+                p.close()
+            }
+            mirrored { p in
+                p.move(to: NSPoint(x: 15.0, y: 6.8))
+                p.curve(to: NSPoint(x: 20.6, y: 3.3), controlPoint1: NSPoint(x: 17.6, y: 6.2), controlPoint2: NSPoint(x: 19.5, y: 4.8))
+                p.curve(to: NSPoint(x: 17.0, y: 4.3), controlPoint1: NSPoint(x: 19.0, y: 3.6), controlPoint2: NSPoint(x: 18.0, y: 3.9))
+                p.line(to: NSPoint(x: 18.4, y: 2.9))
+                p.curve(to: NSPoint(x: 14.3, y: 5.7), controlPoint1: NSPoint(x: 16.5, y: 3.3), controlPoint2: NSPoint(x: 15.1, y: 4.5))
+                p.close()
+            }
+            mirrored { p in
+                p.move(to: NSPoint(x: 13.0, y: 5.0))
+                p.curve(to: NSPoint(x: 15.6, y: 1.2), controlPoint1: NSPoint(x: 14.3, y: 3.8), controlPoint2: NSPoint(x: 15.2, y: 2.5))
+                p.curve(to: NSPoint(x: 13.1, y: 2.8), controlPoint1: NSPoint(x: 14.5, y: 1.7), controlPoint2: NSPoint(x: 13.7, y: 2.2))
+                p.line(to: NSPoint(x: 13.4, y: 1.4))
+                p.curve(to: NSPoint(x: 12.2, y: 4.9), controlPoint1: NSPoint(x: 12.6, y: 2.4), controlPoint2: NSPoint(x: 12.3, y: 3.7))
+                p.close()
+            }
 
             // Crisp orbital ring
-            let ringR: CGFloat = 3.8
+            let ringR: CGFloat = 3.6
             let ring = NSBezierPath(ovalIn: NSRect(x: cx - ringR, y: cy - ringR,
                                                    width: ringR * 2, height: ringR * 2))
-            ring.lineWidth = 1.2
+            ring.lineWidth = 1.05
             ring.stroke()
 
             // Crisp almond eye
             let eye = NSBezierPath()
             eye.move(to: NSPoint(x: cx - 2.6, y: cy))
             eye.curve(to: NSPoint(x: cx + 2.6, y: cy),
-                      controlPoint1: NSPoint(x: cx - 1.1, y: cy + 1.85),
-                      controlPoint2: NSPoint(x: cx + 1.1, y: cy + 1.85))
+                      controlPoint1: NSPoint(x: cx - 1.1, y: cy + 1.65),
+                      controlPoint2: NSPoint(x: cx + 1.1, y: cy + 1.65))
             eye.curve(to: NSPoint(x: cx - 2.6, y: cy),
-                      controlPoint1: NSPoint(x: cx + 1.1, y: cy - 1.85),
-                      controlPoint2: NSPoint(x: cx - 1.1, y: cy - 1.85))
+                      controlPoint1: NSPoint(x: cx + 1.1, y: cy - 1.65),
+                      controlPoint2: NSPoint(x: cx - 1.1, y: cy - 1.65))
             eye.close()
-            eye.lineWidth = 1.05
+            eye.lineWidth = 0.9
             eye.stroke()
 
             // Center pupil dot

@@ -52,6 +52,16 @@ enum SelfTest {
         }
 
         expectIntent("close window") { if case .closeWindow = $0 { return true }; return false }
+        expectIntent("close the current tab") {
+            if case .closeTab(nil) = $0 { return true }
+            return false
+        }
+        expectIntent("close active tab") {
+            if case .closeTab(nil) = $0 { return true }
+            return false
+        }
+        check("dangling partial waits for completion", Grammar.isLikelyIncomplete("close the"))
+        check("complete tab close is not incomplete", !Grammar.isLikelyIncomplete("close the current tab"))
         expectIntent("new tab") { if case .newTab = $0 { return true }; return false }
         expectIntent("open a new tab") { if case .newTab = $0 { return true }; return false }
         expectIntent("open the whatsapp tab") {

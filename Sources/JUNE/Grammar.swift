@@ -105,6 +105,30 @@ enum Grammar {
         return verbs.contains(String(first))
     }
 
+    /// True when the user appears mid-phrase (e.g. "close the", "open", "switch to"),
+    /// so the speech endpointer waits longer instead of cutting off the sentence.
+    static func isLikelyIncomplete(_ raw: String) -> Bool {
+        let s = normalize(raw)
+        guard !s.isEmpty else { return false }
+        let words = s.split(separator: " ").map(String.init)
+        guard let first = words.first, let last = words.last else { return false }
+
+        let bareVerbs: Set<String> = [
+            "open", "launch", "start", "go", "quit", "close", "end",
+            "click", "show", "minimize", "minimise", "switch", "increase",
+            "reduce", "decrease", "lower", "raise", "turn", "type", "can", "could", "please"
+        ]
+        if words.count == 1 && bareVerbs.contains(first) { return true }
+
+        let danglingEndings: Set<String> = [
+            "the", "a", "an", "to", "my", "this", "that", "current", "active",
+            "for", "of", "in", "on", "with", "into"
+        ]
+        if danglingEndings.contains(last) { return true }
+        if isVerbFirst(s) && parse(raw) == nil { return true }
+        return false
+    }
+
     /// Returns nil for "not a command", so the caller can ignore it.
     static func parse(_ raw: String) -> Intent? {
         let s = normalize(raw)
@@ -170,7 +194,9 @@ enum Grammar {
                 || target == "the window" || target == "this" {
                 return .closeWindow
             }
-            if target == "tab" || target == "this tab" || target == "the tab" {
+            if target == "tab" || target == "this tab" || target == "the tab"
+                || target == "current tab" || target == "the current tab"
+                || target == "active tab" || target == "the active tab" {
                 return .closeTab(nil)
             }
             if target.hasSuffix("tab") {
@@ -345,7 +371,9 @@ enum Grammar {
 
     private static func tabName(_ words: [String]) -> String? {
         var parts = words
-        parts.removeAll { ["the", "a", "this", "that", "tab", "please"].contains($0) }
+        parts.removeAll {
+            ["the", "a", "this", "that", "current", "active", "focused", "tab", "please"].contains($0)
+        }
         let name = parts.joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? nil : name
     }

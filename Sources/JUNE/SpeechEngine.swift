@@ -86,7 +86,7 @@ final class SpeechEngine {
         if let raw = ProcessInfo.processInfo.environment["JUNE_ENDPOINT"], let v = Double(raw) {
             return v
         }
-        return 0.38
+        return 0.78
     }()
 
     private let preferredLocale: Locale = {
@@ -552,7 +552,8 @@ final class SpeechEngine {
 
     private func checkEndpoint() {
         guard running, !lastPartial.isEmpty else { return }
-        if Date().timeIntervalSince(lastPartialAt) >= endpoint {
+        let wait = Grammar.isLikelyIncomplete(lastPartial) ? max(endpoint, 1.35) : endpoint
+        if Date().timeIntervalSince(lastPartialAt) >= wait {
             let now = Date()
             if usingModern {
                 let text = lastPartial
