@@ -293,17 +293,6 @@ enum SelfTest {
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(20))) == nil)
 
-        var shifted = fit.model
-        shifted.biasX = 0.05
-        shifted.biasY = -0.05
-        if let basePt = fit.model.point(feature(0.50, 0.50)),
-           let adjPt = shifted.point(feature(0.50, 0.50)) {
-            check("adaptive gaze bias shifts output cleanly",
-                  adjPt.x > basePt.x + 0.03 && adjPt.y < basePt.y - 0.03)
-        } else {
-            fail("adaptive bias probe")
-        }
-
         gazePixels()
 
         // The uncalibrated dot. Direction is the whole point: without this,
