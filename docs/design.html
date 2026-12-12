@@ -152,7 +152,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.25 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.26 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1511,11 +1511,18 @@
   <p><strong>Baseline tagged:</strong> <span class="k">new-base-v3</span> on GitHub (<span class="k">Opbagya/june</span>) saves this verified combination of pure <span class="k">7cdbc0e</span> gaze accuracy with the Angel icon &amp; menu bar emblem, Dock persistence, single Spotlight bundle, 5% adjustments, patient voice endpointer, and camera-only glass touch.</p>
   <p><strong>Cancelled (v0.25):</strong> all post-v2 background bias/posture loops (<span class="k">updatePosture</span>, <span class="k">adaptVerticalBias</span>, <span class="k">biasX/biasY</span>, <span class="k">1.85×</span> rescale cap) in <span class="k">GazeTracker.swift</span>.</p>
   <p><strong>Now:</strong> gaze calibration and live prediction (<span class="k">GazeModel</span>, <span class="k">GazeExtent</span>, <span class="k">pupil(in:)</span>, <span class="k">extract</span>, <span class="k">patch</span>, <span class="k">smooth</span>, <span class="k">setRollingEnvelope</span>, and <span class="k">rescale 2.4×</span>) match <span class="k">7cdbc0e</span> (<span class="k">new-base-v2</span>) line-for-line, while keeping the v0.20–v0.24 Angel icon &amp; menu bar emblem, Dock persistence, single Spotlight bundle, patient voice endpointer, 5% adjustments, 2-test Enter-gated calibration UI, and camera-only background-strip glass touch.</p>
+  <h3>15.31 · Test-1 live extent + desktop 4-side bezel reach (<span class="k">EdgeReachAssist</span>) on top of <span class="k">new-base-v3</span></h3>
+  <p><strong>Why Test 1 stopped ~1.5 inches from the left/right edges in screenshots:</strong> <span class="k">GazeExtent.default</span> used <span class="k">minX = 0.30, maxX = 0.70</span> (±0.20 pupil travel), whereas a real MacBook Air eye box only travels ±0.10–0.14 horizontally, and <span class="k">liveExtent</span> stayed <span class="k">nil</span> until Test 1 completed.</p>
+  <p><strong>Now (without altering <span class="k">7cdbc0e</span>'s <span class="k">GazeModel.fit</span> or <span class="k">pupil(in:)</span>):</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Tighter <span class="k">GazeExtent.default</span> (<span class="k">0.37..0.63</span>) + live Test-1 updates:</strong> every 10 frames during Test 1 once 24 samples are collected, <span class="k">liveExtent</span> updates live (<span class="k">0.78×</span>) so the hollow ring reaches all 4 corner circles right inside Test 1.</li>
+    <li><strong>Desktop <span class="k">EdgeReachAssist</span>:</strong> when running calibrated on the desktop (<span class="k">fitted &amp;&amp; !collecting</span>), holding gaze steadily in the outer 22% band on any of the 4 sides for ≥0.28 s smoothly carries the dot to the outermost bezel (<span class="k">0.005</span> / <span class="k">0.995</span>), releasing instantly when eyes look back toward center.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.25 · 12 Dec 2026<br>
-  v0.2–v0.24 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, Angel icon &amp; menu bar emblem, Dock persistence, patient voice endpointer, 5% adjustments, and camera-only glass touch · <b>v0.25 restores exact <span class="k">new-base-v2</span> (<span class="k">7cdbc0e</span>) gaze calibration &amp; accuracy math verbatim</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.26 · 12 Dec 2026<br>
+  v0.2–v0.25 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, Angel icon &amp; menu bar emblem, Dock persistence, patient voice endpointer, 5% adjustments, camera-only glass touch, and <span class="k">new-base-v3</span> · <b>v0.26 adds live Test-1 extent + desktop 4-side bezel <span class="k">EdgeReachAssist</span></b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

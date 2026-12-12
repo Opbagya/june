@@ -27,8 +27,8 @@ struct GazeExtent: Codable, Equatable {
 
     static let `default` = GazeExtent(
         centerX: 0.50, centerY: 0.50,
-        minX: 0.30, maxX: 0.70,
-        minY: 0.34, maxY: 0.68
+        minX: 0.37, maxX: 0.63,
+        minY: 0.36, maxY: 0.64
     )
 
     func normalize(mx: Double, my: Double) -> (nx: Double, ny: Double) {
@@ -368,6 +368,85 @@ struct GazeDebugFrame {
     let openness: Double
 }
 
+/// Carries desktop gaze smoothly to the outermost screen bezel (0.005 / 0.995)
+/// when the user holds gaze steadily in any outer edge band, and releases the
+/// instant gaze moves back toward center. Never runs during calibration.
+struct EdgeReachAssist {
+    private var leftSince: Date?
+    private var rightSince: Date?
+    private var topSince: Date?
+    private var bottomSince: Date?
+    private var lastPoint: CGPoint?
+
+    let zone: CGFloat = 0.22
+    let releaseZone: CGFloat = 0.27
+    let holdDelay: TimeInterval = 0.28
+    let rampDuration: TimeInterval = 0.40
+
+    mutating func reset() {
+        leftSince = nil
+        rightSince = nil
+        topSince = nil
+        bottomSince = nil
+        lastPoint = nil
+    }
+
+    mutating func apply(_ p: CGPoint, now: Date) -> CGPoint {
+        let prev = lastPoint
+        lastPoint = p
+
+        let nx = Self.updateAxis(coord: p.x, prevCoord: prev?.x, isLowEdge: true,
+                                 since: &leftSince, now: now,
+                                 zone: zone, releaseZone: releaseZone,
+                                 holdDelay: holdDelay, rampDuration: rampDuration)
+        let nx2 = (nx == p.x)
+            ? Self.updateAxis(coord: p.x, prevCoord: prev?.x, isLowEdge: false,
+                              since: &rightSince, now: now,
+                              zone: zone, releaseZone: releaseZone,
+                              holdDelay: holdDelay, rampDuration: rampDuration)
+            : nx
+
+        let ny = Self.updateAxis(coord: p.y, prevCoord: prev?.y, isLowEdge: true,
+                                 since: &topSince, now: now,
+                                 zone: zone, releaseZone: releaseZone,
+                                 holdDelay: holdDelay, rampDuration: rampDuration)
+        let ny2 = (ny == p.y)
+            ? Self.updateAxis(coord: p.y, prevCoord: prev?.y, isLowEdge: false,
+                              since: &bottomSince, now: now,
+                              zone: zone, releaseZone: releaseZone,
+                              holdDelay: holdDelay, rampDuration: rampDuration)
+            : ny
+
+        return CGPoint(x: min(1, max(0, nx2)), y: min(1, max(0, ny2)))
+    }
+
+    private static func updateAxis(coord: CGFloat, prevCoord: CGFloat?,
+                                   isLowEdge: Bool, since: inout Date?, now: Date,
+                                   zone: CGFloat, releaseZone: CGFloat,
+                                   holdDelay: TimeInterval, rampDuration: TimeInterval) -> CGFloat {
+        let inZone = isLowEdge ? (coord < zone) : (coord > 1 - zone)
+        let pastRelease = isLowEdge ? (coord > releaseZone) : (coord < 1 - releaseZone)
+        let movedInward = prevCoord.map {
+            isLowEdge ? (coord - $0 > 0.04) : ($0 - coord > 0.04)
+        } ?? false
+
+        if pastRelease || movedInward {
+            since = nil
+            return coord
+        }
+        if inZone {
+            if since == nil { since = now }
+        }
+        guard let start = since else { return coord }
+        let held = now.timeIntervalSince(start)
+        guard held >= holdDelay else { return coord }
+        let t = min(1.0, (held - holdDelay) / rampDuration)
+        let pull = CGFloat(t * t * (3 - 2 * t)) * 0.95
+        let target: CGFloat = isLowEdge ? 0.005 : 0.995
+        return coord + (target - coord) * pull
+    }
+}
+
 // MARK: - Tracker
 
 /// Low-resolution camera frames in, a coarse screen point out. Frames are
@@ -397,6 +476,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         ProcessInfo.processInfo.environment["JUNE_SHAKE_METHOD"] == "vision" ? .vision : .corner
     }()
     private var shakeTracker = CameraShakeDetector()
+    private var edgeAssist = EdgeReachAssist()
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
@@ -438,6 +518,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.fitted = self.model != nil
             self.smoothed = nil
             self.recent.removeAll()
+            self.edgeAssist.reset()
         }
     }
 
@@ -720,6 +801,19 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
         if rollingEnvelope {
             rollSamples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
+            if rollSamples.count >= 24, rollSamples.count % 10 == 0 {
+                let rawExt = GazeExtent.estimate(from: rollSamples, center: centerAnchor)
+                let l = max(0.055, rawExt.maxX - rawExt.centerX)
+                let r = max(0.055, rawExt.centerX - rawExt.minX)
+                let h = min(l, r) * 0.78
+                let u = max(0.030, (rawExt.centerY - rawExt.minY) * 0.78)
+                let d = max(0.030, (rawExt.maxY - rawExt.centerY) * 0.78)
+                liveExtent = GazeExtent(
+                    centerX: rawExt.centerX, centerY: rawExt.centerY,
+                    minX: rawExt.centerX - h, maxX: rawExt.centerX + h,
+                    minY: rawExt.centerY - u, maxY: rawExt.centerY + d
+                )
+            }
             let (cx, cy) = centerAnchor ?? (0.5, 0.5)
             // Unmirrored camera: mx > cx = looking Left; my < cy = looking Up.
             let dxScreen = cx - features[1]   // negative = left, positive = right
@@ -758,10 +852,14 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             }
         }
 
-        // Pure new-base-v2 (7cdbc0e) gaze mapping straight away.
+        // Pure new-base-v2 (7cdbc0e) gaze mapping straight away, plus desktop
+        // bezel edge-reach assist when holding gaze near any of the 4 sides.
         let provisional = !fitted
         let raw = model?.point(features) ?? Self.rough(features, extent: liveExtent ?? .default)
-        let point = smooth(raw)
+        var point = smooth(raw)
+        if fitted && !collecting {
+            point = edgeAssist.apply(point, now: now)
+        }
 
         if debug, frames % 30 == 0 {
             let f = features.prefix(10).map { String(format: "%.2f", $0) }

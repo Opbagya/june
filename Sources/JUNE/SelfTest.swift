@@ -302,6 +302,14 @@ enum SelfTest {
         let right = GazeTracker.rough(feature(0.32, 0.5))
         check("rough dot: looking up moves it up", up.y < centre.y - 0.05)
         check("rough dot: gaze right moves it right", right.x > centre.x + 0.05)
+
+        var assist = EdgeReachAssist()
+        let tBase = Date()
+        _ = assist.apply(CGPoint(x: 0.14, y: 0.50), now: tBase)
+        let pushedLeft = assist.apply(CGPoint(x: 0.14, y: 0.50), now: tBase.addingTimeInterval(0.85))
+        check("edge-reach carries sustained left gaze to outer bezel", pushedLeft.x < 0.02)
+        let returned = assist.apply(CGPoint(x: 0.32, y: 0.50), now: tBase.addingTimeInterval(0.92))
+        check("edge-reach releases immediately when looking back center", returned.x > 0.30)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,
