@@ -313,15 +313,6 @@ enum SelfTest {
         let right = GazeTracker.rough(feature(0.32, 0.5))
         check("rough dot: looking up moves it up", up.y < centre.y - 0.05)
         check("rough dot: gaze right moves it right", right.x > centre.x + 0.05)
-
-        // Sustained edge-reach push carries gaze to the bezel and releases on return.
-        var assist = EdgeReachAssist()
-        let tBase = Date()
-        _ = assist.apply(CGPoint(x: 0.11, y: 0.50), now: tBase)
-        let pushedLeft = assist.apply(CGPoint(x: 0.11, y: 0.50), now: tBase.addingTimeInterval(0.85))
-        check("edge-reach carries sustained left gaze to outer bezel", pushedLeft.x < 0.02)
-        let returned = assist.apply(CGPoint(x: 0.32, y: 0.50), now: tBase.addingTimeInterval(0.92))
-        check("edge-reach releases immediately when looking back center", returned.x > 0.30)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,
@@ -386,12 +377,6 @@ enum SelfTest {
             check("patch puts the pupil right of centre", col >= 3 && col <= 5)
             check("patch puts the pupil near the top", row <= 1)
         }
-
-        // Squinted / half-closed lid box (openness ~ 0.0625) must still track.
-        let squintBox = [CGPoint(x: 60, y: 38), CGPoint(x: 140, y: 38),
-                         CGPoint(x: 140, y: 43), CGPoint(x: 60, y: 43)]
-        let squintPupil = GazeTracker.pupilCentre(points: squintBox, pixel: pixel)
-        check("squinted half-closed lid still finds pupil", squintPupil != nil)
     }
 
     private static func tap() {
