@@ -60,10 +60,10 @@ struct GazeExtent: Codable, Equatable {
             return sorted[idx]
         }
 
-        let minX = pct(xs, 0.02)
-        let maxX = pct(xs, 0.98)
-        let minY = pct(ys, 0.02)
-        let maxY = pct(ys, 0.98)
+        let minX = pct(xs, 0.03)
+        let maxX = pct(xs, 0.97)
+        let minY = pct(ys, 0.03)
+        let maxY = pct(ys, 0.97)
         let cx = center?.0 ?? ((minX + maxX) * 0.5)
         let cy = center?.1 ?? ((minY + maxY) * 0.5)
         return GazeExtent(centerX: cx, centerY: cy,
@@ -423,10 +423,10 @@ struct EdgeReachAssist {
     private var bottomSince: Date?
     private var lastPoint: CGPoint?
 
-    let zone: CGFloat = 0.17
-    let releaseZone: CGFloat = 0.22
-    let holdDelay: TimeInterval = 0.28
-    let rampDuration: TimeInterval = 0.45
+    let zone: CGFloat = 0.21
+    let releaseZone: CGFloat = 0.26
+    let holdDelay: TimeInterval = 0.25
+    let rampDuration: TimeInterval = 0.40
 
     mutating func reset() {
         leftSince = nil
@@ -750,10 +750,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 let lRaw = max(0.03, raw.maxX - raw.centerX)
                 let rRaw = max(0.03, raw.centerX - raw.minX)
                 let smallH = min(lRaw, rRaw)
-                let leftSpan = min(lRaw, smallH * 1.35) * 0.96
-                let rightSpan = min(rRaw, smallH * 1.35) * 0.96
-                let up = max(0.020, (raw.centerY - raw.minY) * 0.96)
-                let down = max(0.020, (raw.maxY - raw.centerY) * 0.96)
+                let leftSpan = min(lRaw, smallH * 1.30) * 0.94
+                let rightSpan = min(rRaw, smallH * 1.30) * 0.94
+                let up = max(0.020, (raw.centerY - raw.minY) * 0.94)
+                let down = max(0.020, (raw.maxY - raw.centerY) * 0.94)
                 self.liveExtent = GazeExtent(
                     centerX: raw.centerX, centerY: raw.centerY,
                     minX: raw.centerX - rightSpan, maxX: raw.centerX + leftSpan,
@@ -1259,8 +1259,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let openness = (left.open + right.open) / 2
 
         // A full blink has no gaze in it, but squinted or half-closed lids (and
-        // looking down at the Dock) lower openness to ~0.05, so keep tracking down to 0.045.
-        guard openness > 0.045, openness < 0.95 else { return nil }
+        // looking down at the Dock) lower openness to ~0.06, so allow down to 0.055.
+        guard openness > 0.055, openness < 0.95 else { return nil }
 
         guard let leftPatch = patch(leftPoints, frame: frame),
               let rightPatch = patch(rightPoints, frame: frame) else { return nil }
@@ -1451,12 +1451,12 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         guard bw >= 6, bh >= 2 else { return nil }
         let openness = bh / bw
 
-        // Narrow 5% horizontal trim keeps extreme left/right gaze inside the eye
-        // corners while 2% vertical trim tracks squinted/half-closed lids.
-        let x0 = max(0, Int(minX + bw * 0.05))
-        let x1 = min(frame.width - 1, Int(maxX - bw * 0.05))
-        let y0 = max(0, Int(minY + bh * 0.02))
-        let y1 = min(frame.height - 1, Int(maxY - bh * 0.02))
+        // Inner horizontal band excludes the dark inner/outer eye corners
+        // while keeping nearly the full vertical travel so bottom/squinted gaze works.
+        let x0 = max(0, Int(minX + bw * 0.12))
+        let x1 = min(frame.width - 1, Int(maxX - bw * 0.12))
+        let y0 = max(0, Int(minY + bh * 0.03))
+        let y1 = min(frame.height - 1, Int(maxY - bh * 0.03))
         guard x1 > x0 + 2, y1 >= y0 + 1 else { return nil }
 
         var values: [Double] = []
@@ -1475,16 +1475,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 py.append(yv)
             }
         }
-        guard values.count >= 8 else { return nil }
+        guard values.count >= 12 else { return nil }
 
         let sorted = values.sorted()
-        let k = max(2, Int(Double(sorted.count) * 0.10))
+        let k = max(3, Int(Double(sorted.count) * 0.10))
         let low = sorted.prefix(k).reduce(0, +) / Double(k)
         let rest = sorted.dropFirst(k)
         let high = rest.reduce(0, +) / Double(max(1, rest.count))
 
         // Washed out, closed, or no dark blob: no usable pupil.
-        guard high - low >= 0.032 else { return nil }
+        guard high - low >= 0.042 else { return nil }
 
         let cut = low + (high - low) * 0.28
         var sx = 0.0

@@ -824,8 +824,8 @@ final class CalibrationController {
         let dy = Double(gaze.y - target.y)
         let dist = hypot(dx, dy)
         let isCorner = abs(Double(target.x) - 0.5) > 0.3 && abs(Double(target.y) - 0.5) > 0.3
-        let baseRadius = isCorner ? 0.27 : 0.21
-        let radius = elapsed > 3.5 ? baseRadius + 0.06 : baseRadius
+        let baseRadius = isCorner ? 0.31 : 0.24
+        let radius = elapsed > 3.5 ? baseRadius + 0.07 : baseRadius
         guard dist <= radius else { return false }
 
         if target.x > 0.75 && gaze.x < 0.54 { return false }
