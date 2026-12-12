@@ -9,10 +9,12 @@ final class Actions {
     struct Outcome {
         let message: String
         let ok: Bool
+        let anchor: CGPoint?
 
-        init(_ message: String, _ ok: Bool) {
+        init(_ message: String, _ ok: Bool, anchor: CGPoint? = nil) {
             self.message = message
             self.ok = ok
+            self.anchor = anchor
         }
     }
 
@@ -47,11 +49,11 @@ final class Actions {
 
         case .closeTab(let name):
             guard AX.isTrustedLive() else { return permissionOutcome() }
-            if let message = AX.closeTab(matching: name) {
+            if let hit = AX.closeTab(matching: name) {
                 session.journal.record("closing that tab") {
                     Keys.reopenTab() ? "Reopened the tab" : nil
                 }
-                return Outcome(message, true)
+                return Outcome(hit.message, true, anchor: hit.anchor)
             }
             return Outcome("I couldn't find that tab", false)
 
@@ -60,20 +62,20 @@ final class Actions {
                 return quit(running)
             }
             guard AX.isTrustedLive() else { return permissionOutcome() }
-            if let message = AX.closeTab(matching: name) {
+            if let hit = AX.closeTab(matching: name) {
                 session.journal.record("closing that tab") {
                     Keys.reopenTab() ? "Reopened the tab" : nil
                 }
-                return Outcome(message, true)
+                return Outcome(hit.message, true, anchor: hit.anchor)
             }
             return Outcome("I couldn't find \(name)", false)
 
         case .clickMenu(let name, let openOnly):
             guard AX.isTrustedLive() else { return permissionOutcome() }
-            guard let message = AX.clickMenu(name, openOnly: openOnly) else {
+            guard let hit = AX.clickMenu(name, openOnly: openOnly) else {
                 return Outcome("I couldn't find that menu item", false)
             }
-            return Outcome(message, true)
+            return Outcome(hit.message, true, anchor: hit.anchor)
 
         case .brightnessBy(let delta):
             return nudgeBrightness(Float(delta))
@@ -115,10 +117,14 @@ final class Actions {
 
         case .switchToTab(let name):
             guard AX.isTrustedLive() else { return permissionOutcome() }
-            if let message = AX.selectTab(matching: name) {
-                return Outcome(message, true)
+            if let hit = AX.selectTab(matching: name) {
+                return Outcome(hit.message, true, anchor: hit.anchor)
             }
             return Outcome("I couldn't find the \(name) tab", false)
+
+        case .recenterGaze:
+            let ok = session.gaze.recenterToPoint(CGPoint(x: 0.5, y: 0.04))
+            return Outcome(ok ? "Gaze recentered" : "Look at the top bar to recenter", ok)
 
         case .dictate(let on):
             session.dictating = on

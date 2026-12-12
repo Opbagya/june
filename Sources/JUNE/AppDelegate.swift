@@ -114,6 +114,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        session.gaze.onPostureAdjusted = { [weak self] message in
+            guard let self, self.state.running else { return }
+            self.session.say(message, style: .info, hold: 1.6)
+        }
+
         session.gaze.start()
     }
 
@@ -122,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.gaze.detectShake = false
         session.gaze.onGaze = nil
         session.gaze.onCameraShake = nil
+        session.gaze.onPostureAdjusted = nil
         session.tapFusion.reset()
         session.lastGaze = nil
         session.gazeDot.hide()
@@ -129,8 +135,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleLidTap() {
         if let gaze = session.lastGaze {
-            if let message = AX.touchAt(normalizedGaze: gaze) {
-                session.say(message, style: .success, hold: 1.8)
+            if let hit = AX.touchAt(normalizedGaze: gaze) {
+                if let anchor = hit.anchor {
+                    session.gaze.reinforceTarget(anchor)
+                }
+                session.say(hit.message, style: .success, hold: 1.8)
             } else {
                 session.say("Screen tap detected", style: .info, hold: 1.2)
             }
@@ -292,6 +301,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let arrived = Date()
         let outcome = session.actions.perform(intent)
         let done = Date()
+        if outcome.ok, let anchor = outcome.anchor {
+            session.gaze.reinforceTarget(anchor)
+        }
 
         var detail: String?
         if session.showLatency {

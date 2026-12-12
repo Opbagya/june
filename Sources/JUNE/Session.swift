@@ -29,6 +29,7 @@ final class Session {
 
     func say(_ text: String, style: HUD.Style = .info, hold: TimeInterval = 2.0, detail: String? = nil) {
         hud.show(text, style: style, duration: hold, detail: detail)
+        gaze.notifyHUDVisible()
     }
 
     var modeLabel: String {

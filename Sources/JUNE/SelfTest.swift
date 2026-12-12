@@ -62,6 +62,10 @@ enum SelfTest {
             if case .switchToTab(let name) = $0 { return name == "linkedin" }
             return false
         }
+        expectIntent("recenter gaze") {
+            if case .recenterGaze = $0 { return true }
+            return false
+        }
         expectIntent("next tab") { if case .switchTab(true) = $0 { return true }; return false }
         expectIntent("previous tab") { if case .switchTab(false) = $0 { return true }; return false }
 
@@ -256,6 +260,17 @@ enum SelfTest {
         check("old models are refused", GazeModel.schema == 6)
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(20))) == nil)
+
+        var shifted = fit.model
+        shifted.biasX = 0.05
+        shifted.biasY = -0.05
+        if let basePt = fit.model.point(feature(0.50, 0.50)),
+           let adjPt = shifted.point(feature(0.50, 0.50)) {
+            check("adaptive gaze bias shifts output cleanly",
+                  adjPt.x > basePt.x + 0.03 && adjPt.y < basePt.y - 0.03)
+        } else {
+            fail("adaptive bias probe")
+        }
 
         gazePixels()
 

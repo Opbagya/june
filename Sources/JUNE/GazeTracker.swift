@@ -96,6 +96,17 @@ enum GazeFeatures {
     static let minimumSamples = 45
 }
 
+/// Neutral face/lid posture captured at calibration time so slow lid-tilt or
+/// desk-move changes can be detected and compensated automatically in the background.
+struct GazePosture: Codable, Equatable {
+    var pitch: Double
+    var faceX: Double
+    var faceY: Double
+    var faceWidth: Double
+
+    static let zero = GazePosture(pitch: 0, faceX: 0.5, faceY: 0.5, faceWidth: 0)
+}
+
 /// A linear model from eye appearance and extent-normalized pupil geometry to screen space.
 struct GazeModel {
 
@@ -105,6 +116,9 @@ struct GazeModel {
     let wx: [Double]
     let wy: [Double]
     let extent: GazeExtent
+    var posture: GazePosture = .zero
+    var biasX: Double = 0
+    var biasY: Double = 0
 
     /// Converts raw extracted features `(mx, my, ...)` into extent-normalized
     /// model inputs `(nx, ny, nx², ny², nx·ny, ...)`.
@@ -119,11 +133,11 @@ struct GazeModel {
         return f
     }
 
-    func point(_ rawFeatures: [Double]) -> CGPoint? {
+    func point(_ rawFeatures: [Double], postureOffset: CGPoint = .zero) -> CGPoint? {
         guard rawFeatures.count == wx.count, wx.count == wy.count else { return nil }
         let features = Self.modelFeatures(rawFeatures, extent: extent)
-        var x = 0.0
-        var y = 0.0
+        var x = biasX + Double(postureOffset.x)
+        var y = biasY + Double(postureOffset.y)
         for i in 0..<wx.count {
             x += wx[i] * features[i]
             y += wy[i] * features[i]
@@ -135,6 +149,7 @@ struct GazeModel {
     /// Ridge fit on extent-normalized, standardised features.
     static func fit(_ rawSamples: [GazeSample],
                     extent suppliedExtent: GazeExtent? = nil,
+                    posture: GazePosture = .zero,
                     lambda: Double = 0) -> (model: GazeModel, rms: Double)? {
         guard rawSamples.count >= GazeFeatures.minimumSamples else { return nil }
         let d = dimension
@@ -210,7 +225,7 @@ struct GazeModel {
         rescale(samples: samples, weights: &wx, target: { $0.x })
         rescale(samples: samples, weights: &wy, target: { $0.y })
 
-        let model = GazeModel(wx: wx, wy: wy, extent: extent)
+        let model = GazeModel(wx: wx, wy: wy, extent: extent, posture: posture)
 
         var err = 0.0
         for s in rawSamples {
@@ -286,6 +301,9 @@ enum GazeModelStore {
     private static let keyX = "june.gaze.wx"
     private static let keyY = "june.gaze.wy"
     private static let keyExtent = "june.gaze.extent"
+    private static let keyPosture = "june.gaze.posture"
+    private static let keyBiasX = "june.gaze.biasX"
+    private static let keyBiasY = "june.gaze.biasY"
     private static let keyN = "june.gaze.frames"
     private static let keyError = "june.gaze.error"
 
@@ -317,7 +335,16 @@ enum GazeModelStore {
               let extent = try? JSONDecoder().decode(GazeExtent.self, from: data) else {
             return nil
         }
-        return GazeModel(wx: x, wy: y, extent: extent)
+        let posture: GazePosture
+        if let pData = UserDefaults.standard.data(forKey: keyPosture),
+           let decoded = try? JSONDecoder().decode(GazePosture.self, from: pData) {
+            posture = decoded
+        } else {
+            posture = .zero
+        }
+        let bx = UserDefaults.standard.double(forKey: keyBiasX)
+        let by = UserDefaults.standard.double(forKey: keyBiasY)
+        return GazeModel(wx: x, wy: y, extent: extent, posture: posture, biasX: bx, biasY: by)
     }
 
     static func save(_ model: GazeModel, frames: Int, error: Double) {
@@ -327,12 +354,22 @@ enum GazeModelStore {
         if let data = try? JSONEncoder().encode(model.extent) {
             UserDefaults.standard.set(data, forKey: keyExtent)
         }
+        if let pData = try? JSONEncoder().encode(model.posture) {
+            UserDefaults.standard.set(pData, forKey: keyPosture)
+        }
+        UserDefaults.standard.set(model.biasX, forKey: keyBiasX)
+        UserDefaults.standard.set(model.biasY, forKey: keyBiasY)
         UserDefaults.standard.set(frames, forKey: keyN)
         UserDefaults.standard.set(error, forKey: keyError)
     }
 
+    static func saveBias(x: Double, y: Double) {
+        UserDefaults.standard.set(x, forKey: keyBiasX)
+        UserDefaults.standard.set(y, forKey: keyBiasY)
+    }
+
     static func clear() {
-        for key in [keySchema, keyX, keyY, keyExtent, keyN, keyError] {
+        for key in [keySchema, keyX, keyY, keyExtent, keyPosture, keyBiasX, keyBiasY, keyN, keyError] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -384,6 +421,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     var onCounters: ((Int, Int, Int) -> Void)?
     var onDebug: ((GazeDebugFrame) -> Void)?
     var onCameraShake: ((Date, Double) -> Void)?
+    var onPostureAdjusted: ((String) -> Void)?
     var detectShake = false
 
     let shakeMethod: ShakeMethod = {
@@ -398,6 +436,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var fitted = false
     private var samples: [GazeSample] = []
     private var rollSamples: [GazeSample] = []
+    private var calibrationPostures: [GazePosture] = []
     private var collecting = false
     private var rollingEnvelope = false
     private var streaming = false
@@ -410,6 +449,22 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var burstRemaining = 0
     private var burstTarget = CGPoint(x: 0.5, y: 0.5)
     private var burstCompletion: ((Int) -> Void)?
+
+    // Background auto-calibration state (all local, in memory + UserDefaults bias)
+    private var slowPosture: GazePosture?
+    private var settledPosture: GazePosture?
+    private var postureTransitionSince: Date?
+    private var postureBoostUntil: Date = .distantPast
+    private var lastPostureNoticeAt: Date = .distantPast
+    private var lastRawPoint: CGPoint?
+    private var lastRawAt: Date = .distantPast
+    private var steadyAnchor: CGPoint?
+    private var steadySince: Date = .distantPast
+    private var fixationMean: CGPoint?
+    private var fixationTicks = 0
+    private var hudVisibleUntil: Date = .distantPast
+    private var lastBiasSaveAt: Date = .distantPast
+
     private var frames = 0
     private var seenWindow = 0
     private var faceWindow = 0
@@ -431,6 +486,53 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.fitted = self.model != nil
             self.smoothed = nil
             self.recent.removeAll()
+            self.slowPosture = nil
+            self.settledPosture = self.model?.posture
+            self.fixationMean = nil
+            self.fixationTicks = 0
+        }
+    }
+
+    /// Implicit anchor (Idea 2): when JUNE acts on a UI element via voice or
+    /// lid-tap, nudge the local gaze bias toward that element's true screen center.
+    func reinforceTarget(_ screenTarget: CGPoint) {
+        queue.async { [weak self] in
+            guard let self, self.fitted, var m = self.model,
+                  let raw = self.lastRawPoint,
+                  Date().timeIntervalSince(self.lastRawAt) < 0.9 else { return }
+            let dx = Double(screenTarget.x - raw.x)
+            let dy = Double(screenTarget.y - raw.y)
+            guard hypot(dx, dy) <= 0.30 else { return }
+
+            m.biasX = min(0.18, max(-0.18, m.biasX + dx * 0.22))
+            m.biasY = min(0.18, max(-0.18, m.biasY + dy * 0.22))
+            self.model = m
+            GazeModelStore.saveBias(x: m.biasX, y: m.biasY)
+        }
+    }
+
+    /// Called when the top HUD bar becomes visible so natural top-bar glances
+    /// gently keep vertical bias accurate without saying any command.
+    func notifyHUDVisible(at date: Date = Date()) {
+        queue.async {
+            self.hudVisibleUntil = date.addingTimeInterval(1.4)
+        }
+    }
+
+    /// Instant recenter (optional manual fallback for "recenter gaze").
+    func recenterToPoint(_ target: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> Bool {
+        queue.sync {
+            guard fitted, var m = model,
+                  let raw = lastRawPoint,
+                  Date().timeIntervalSince(lastRawAt) < 1.2 else { return false }
+            let dx = Double(target.x - raw.x)
+            let dy = Double(target.y - raw.y)
+            guard hypot(dx, dy) <= 0.35 else { return false }
+            m.biasX = min(0.20, max(-0.20, m.biasX + dx * 0.65))
+            m.biasY = min(0.20, max(-0.20, m.biasY + dy * 0.65))
+            model = m
+            GazeModelStore.saveBias(x: m.biasX, y: m.biasY)
+            return true
         }
     }
 
@@ -515,6 +617,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         queue.async {
             self.samples.removeAll(keepingCapacity: true)
             self.rollSamples.removeAll(keepingCapacity: true)
+            self.calibrationPostures.removeAll(keepingCapacity: true)
             self.collecting = true
             self.rollingEnvelope = false
             self.streaming = false
@@ -641,7 +744,19 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 return (samples.count, 1, false)
             }
             let ext = GazeExtent.estimate(from: samples, center: centerAnchor)
-            guard let fit = GazeModel.fit(samples, extent: ext) else {
+            let basePosture: GazePosture
+            if calibrationPostures.isEmpty {
+                basePosture = .zero
+            } else {
+                let n = Double(calibrationPostures.count)
+                basePosture = GazePosture(
+                    pitch: calibrationPostures.map { $0.pitch }.reduce(0, +) / n,
+                    faceX: calibrationPostures.map { $0.faceX }.reduce(0, +) / n,
+                    faceY: calibrationPostures.map { $0.faceY }.reduce(0, +) / n,
+                    faceWidth: calibrationPostures.map { $0.faceWidth }.reduce(0, +) / n
+                )
+            }
+            guard let fit = GazeModel.fit(samples, extent: ext, posture: basePosture) else {
                 return (samples.count, 1, false)
             }
             model = fit.model
@@ -698,7 +813,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             DispatchQueue.main.async { self.onDebug?(snapshot) }
         }
 
-        guard let features = extracted?.features else {
+        guard let extracted, let features = extracted.features as [Double]? else {
             DispatchQueue.main.async { self.onGaze?(nil, false, true) }
             return
         }
@@ -719,6 +834,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
 
         if burstRemaining > 0 {
+            calibrationPostures.append(extracted.posture)
             samples.append(GazeSample(features: features,
                                       x: Double(burstTarget.x),
                                       y: Double(burstTarget.y)))
@@ -731,9 +847,18 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             }
         }
 
-        // Rough mapping straight away, using the measured extent once available.
+        // Background auto-calibration (only on desktop after calibration finishes):
+        //   1. Slow lid/laptop-move posture baseline offset
+        //   2. Automatic steady-fixation & HUD-glance drift recentering
+        let postureOffset = updatePosture(extracted.posture, now: now)
         let provisional = !fitted
-        let raw = model?.point(features) ?? Self.rough(features, extent: liveExtent ?? .default)
+        let raw = model?.point(features, postureOffset: postureOffset)
+               ?? Self.rough(features, extent: liveExtent ?? .default)
+
+        lastRawPoint = raw
+        lastRawAt = now
+        adaptBackgroundBias(raw: raw, now: now)
+
         let point = smooth(raw)
 
         if debug, frames % 30 == 0 {
@@ -754,6 +879,122 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let y = 0.5 + ny * 0.46
         return CGPoint(x: min(0.97, max(0.03, x)),
                        y: min(0.97, max(0.03, y)))
+    }
+
+    // MARK: Background posture & drift adaptation
+
+    private func updatePosture(_ cur: GazePosture, now: Date) -> CGPoint {
+        guard fitted, !collecting, let m = model else { return .zero }
+
+        // Very slow 2.5s EMA so quick head glances don't move the offset,
+        // while moving the laptop or tilting the lid settles into slowPosture.
+        let slow: GazePosture
+        if let prev = slowPosture {
+            let a = 0.028
+            slow = GazePosture(
+                pitch: prev.pitch + (cur.pitch - prev.pitch) * a,
+                faceX: prev.faceX + (cur.faceX - prev.faceX) * a,
+                faceY: prev.faceY + (cur.faceY - prev.faceY) * a,
+                faceWidth: prev.faceWidth + (cur.faceWidth - prev.faceWidth) * a
+            )
+        } else {
+            slow = cur
+        }
+        slowPosture = slow
+
+        // Detect when the MacBook lid or seat shifts significantly and settles.
+        if let settled = settledPosture, settled.faceWidth > 0.05 {
+            let moved = abs(slow.faceY - settled.faceY) > 0.055
+                     || abs(slow.faceX - settled.faceX) > 0.075
+                     || abs(slow.pitch - settled.pitch) > 0.08
+            if moved {
+                if postureTransitionSince == nil {
+                    postureTransitionSince = now
+                } else if now.timeIntervalSince(postureTransitionSince!) >= 1.2,
+                          abs(cur.faceY - slow.faceY) < 0.025,
+                          abs(cur.faceX - slow.faceX) < 0.03 {
+                    // Settled in new lid/laptop angle: boost auto-recenter for 10 s.
+                    settledPosture = slow
+                    postureTransitionSince = nil
+                    fixationMean = nil
+                    fixationTicks = 0
+                    postureBoostUntil = now.addingTimeInterval(10.0)
+                    if now.timeIntervalSince(lastPostureNoticeAt) >= 15.0 {
+                        lastPostureNoticeAt = now
+                        DispatchQueue.main.async {
+                            self.onPostureAdjusted?("Adjusted gaze to new screen angle")
+                        }
+                    }
+                }
+            } else {
+                postureTransitionSince = nil
+            }
+        } else if slow.faceWidth > 0.05 {
+            settledPosture = slow
+        }
+
+        // Slow baseline pitch / vertical-angle compensation (Idea 3).
+        guard m.posture.faceWidth > 0.05 else { return .zero }
+        let dyFace = slow.faceY - m.posture.faceY
+        let dPitch = slow.pitch - m.posture.pitch
+        var dy = 0.0
+        if abs(dyFace) > 0.025 { dy += dyFace * 0.40 }
+        if abs(dPitch) > 0.04 { dy += dPitch * 0.25 }
+        dy = min(0.14, max(-0.14, dy))
+        return CGPoint(x: 0, y: dy)
+    }
+
+    private func adaptBackgroundBias(raw: CGPoint, now: Date) {
+        guard fitted, !collecting, var m = model else { return }
+
+        // Track steady fixations (gaze staying within 0.035 screen units).
+        if let anchor = steadyAnchor, hypot(raw.x - anchor.x, raw.y - anchor.y) <= 0.035 {
+            steadyAnchor = CGPoint(x: anchor.x * 0.8 + raw.x * 0.2,
+                                   y: anchor.y * 0.8 + raw.y * 0.2)
+        } else {
+            steadyAnchor = raw
+            steadySince = now
+            return
+        }
+
+        guard now.timeIntervalSince(steadySince) >= 0.45 else { return }
+
+        // HUD glance anchor: if JUNE's top bar is visible and user looks near it,
+        // gently pull vertical bias so the top bar stays reachable.
+        if now < hudVisibleUntil,
+           raw.x >= 0.28, raw.x <= 0.72, raw.y <= 0.22 {
+            m.biasX = min(0.16, max(-0.16, m.biasX + (0.50 - Double(raw.x)) * 0.04))
+            m.biasY = min(0.16, max(-0.16, m.biasY + (0.04 - Double(raw.y)) * 0.05))
+            model = m
+            if now.timeIntervalSince(lastBiasSaveAt) >= 4.0 {
+                lastBiasSaveAt = now
+                GazeModelStore.saveBias(x: m.biasX, y: m.biasY)
+            }
+            return
+        }
+
+        // Automatic background fixation-center recenter (Idea 1): over steady
+        // central browsing, pull residual drift toward (0.50, 0.48).
+        guard raw.x >= 0.16, raw.x <= 0.84, raw.y >= 0.16, raw.y <= 0.84 else { return }
+        let boost = now < postureBoostUntil
+        let emaAlpha = boost ? 0.035 : 0.008
+        if let fm = fixationMean {
+            fixationMean = CGPoint(x: fm.x + (raw.x - fm.x) * emaAlpha,
+                                   y: fm.y + (raw.y - fm.y) * emaAlpha)
+        } else {
+            fixationMean = raw
+        }
+        fixationTicks += 1
+        guard fixationTicks % 20 == 0, let fm = fixationMean else { return }
+
+        let step = boost ? 0.12 : 0.04
+        m.biasX = min(0.16, max(-0.16, m.biasX + (0.50 - Double(fm.x)) * step))
+        m.biasY = min(0.16, max(-0.16, m.biasY + (0.48 - Double(fm.y)) * step))
+        model = m
+        if now.timeIntervalSince(lastBiasSaveAt) >= 4.0 {
+            lastBiasSaveAt = now
+            GazeModelStore.saveBias(x: m.biasX, y: m.biasY)
+        }
     }
 
     // MARK: Counters
@@ -848,6 +1089,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
     private struct Extraction {
         let features: [Double]
+        let posture: GazePosture
         let leftPupil: CGPoint
         let rightPupil: CGPoint
         let leftCrop: CGRect?
@@ -927,8 +1169,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let rp = CGPoint(x: rightBox.minX + CGFloat(right.x) * rightBox.width,
                          y: rightBox.minY + CGFloat(right.y) * rightBox.height)
 
+        let posture = GazePosture(
+            pitch: face.pitch?.doubleValue ?? 0,
+            faceX: Double(face.boundingBox.midX),
+            faceY: Double(face.boundingBox.midY),
+            faceWidth: Double(face.boundingBox.width)
+        )
+
         return Extraction(
             features: f,
+            posture: posture,
             leftPupil: lp,
             rightPupil: rp,
             leftCrop: patchRect(leftPoints),

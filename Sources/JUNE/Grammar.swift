@@ -20,6 +20,7 @@ enum Intent {
     case typeText(String)
     case undo
     case lock
+    case recenterGaze
     case unknown
 }
 
@@ -31,7 +32,7 @@ enum Grammar {
         "brighter", "darker", "dim", "louder", "quieter", "softer", "mute", "unmute",
         "increase", "raise", "decrease", "lower",
         "new", "next", "previous", "switch", "type", "dictate",
-        "stop", "undo", "lock", "volume", "brightness", "turn", "more", "less"
+        "stop", "undo", "lock", "recenter", "recentre", "volume", "brightness", "turn", "more", "less"
     ]
 
     /// Lower-cased, wake-word & polite filler stripped, punctuation removed.
@@ -294,6 +295,9 @@ enum Grammar {
         case "lock":
             if s.contains("screen") || words.count == 1 { return .lock }
             return nil
+
+        case "recenter", "recentre":
+            return .recenterGaze
 
         default:
             return nil

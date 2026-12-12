@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.18 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.19 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1445,11 +1445,18 @@
     <li><strong>Lighter lid-tap fusion:</strong> because both camera shake and mic thump must fire within 220 ms, lowered thresholds to <span class="k">shift ≥ 0.45 px</span> (<span class="k">spike ≥ 0.30</span>) and mic <span class="k">peak ≥ 0.014</span> (<span class="k">3.2×</span> baseline, <span class="k">crest ≥ 3.0</span>) so soft finger touches register.</li>
     <li><strong>Open named tab (<span class="k">.switchToTab</span>):</strong> <em>"open the WhatsApp tab"</em> or <em>"switch to LinkedIn tab"</em> now searches the front window and running browsers via Accessibility (<span class="k">AX.selectTab</span>) and focuses that tab cleanly.</li>
   </ul>
+  <h3>15.24 · Automatic background re-calibration when the lid or MacBook moves</h3>
+  <p><strong>Now (all stored locally on the user's Mac in <span class="k">UserDefaults</span>, zero network):</strong> JUNE combines three quiet background layers so moving the lid or shifting seats doesn't force a manual recalibration:</p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>1 · Automatic fixation &amp; HUD-glance recentering (no voice command needed):</strong> steady central fixations slowly pull residual bias toward screen center, and glances up at JUNE's top HUD bar within 1.4 s of an announcement gently anchor vertical bias. (An optional <em>"recenter gaze"</em> voice fallback also works anytime.)</li>
+    <li><strong>2 · Implicit UI anchors from voice &amp; touch:</strong> whenever JUNE presses or selects a tab, menu, or Dock icon via Accessibility (<span class="k">AX.normalizedCenter</span>), <span class="k">reinforceTarget</span> nudges the saved <span class="k">(biasX, biasY)</span> locally toward that real UI element.</li>
+    <li><strong>3 · Slow lid/posture baseline detection:</strong> calibration saves your neutral <span class="k">GazePosture</span> (<span class="k">pitch, faceX, faceY, faceWidth</span>). A slow 2.5 s EMA tracks lid tilts or laptop moves (without re-introducing fast head tracking); when a shift settles for 1.2 s, JUNE applies vertical angle compensation, boosts auto-centering for 10 s, and notifies quietly in the HUD.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.18 · 12 Dec 2026<br>
-  v0.2–v0.17 covered voice-first control, HUD unslopping, SpeechAnalyzer, live gaze, lid-tap touch, <span class="k">eye-tracking-v1</span>, and <span class="k">new-base-v2</span> · <b>v0.18 gates Start JUNE on calibration, fixes bottom-corner reach, tunes lid-tap sensitivity, and adds named tab switching</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.19 · 12 Dec 2026<br>
+  v0.2–v0.18 covered voice-first control, HUD unslopping, SpeechAnalyzer, live gaze, lid-tap touch, <span class="k">eye-tracking-v1</span>, and <span class="k">new-base-v2</span> · <b>v0.19 adds automatic background re-calibration across lid tilts and MacBook moves (fixation/HUD recenter + implicit UI anchors + slow posture baseline)</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

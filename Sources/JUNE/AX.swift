@@ -63,6 +63,29 @@ enum AX {
         AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
     }
 
+    /// Returns the element's center in normalized `[0..1, 0..1]` screen-down
+    /// coordinates for implicit background gaze calibration.
+    static func normalizedCenter(of el: AXUIElement) -> CGPoint? {
+        guard let posVal = attr(el, kAXPositionAttribute),
+              let sizeVal = attr(el, kAXSizeAttribute),
+              CFGetTypeID(posVal) == AXValueGetTypeID(),
+              CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return nil }
+        var pos = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(posVal as! AXValue, .cgPoint, &pos),
+              AXValueGetValue(sizeVal as! AXValue, .cgSize, &size),
+              let screen = NSScreen.main ?? NSScreen.screens.first,
+              let primary = NSScreen.screens.first,
+              screen.frame.width > 0, screen.frame.height > 0 else { return nil }
+        let cx = pos.x + size.width / 2
+        let cy = pos.y + size.height / 2
+        let screenTop = primary.frame.height - screen.frame.maxY
+        let nx = (cx - screen.frame.minX) / screen.frame.width
+        let ny = (cy - screenTop) / screen.frame.height
+        guard nx >= 0, nx <= 1, ny >= 0, ny <= 1 else { return nil }
+        return CGPoint(x: nx, y: ny)
+    }
+
     // MARK: - Focus
 
     static func frontApp() -> NSRunningApplication? {
@@ -147,11 +170,11 @@ enum AX {
         return false
     }
 
-    static func closeTab(matching query: String?) -> String? {
+    static func closeTab(matching query: String?) -> (message: String, anchor: CGPoint?)? {
         guard let win = focusedWindow() else { return nil }
         let all = tabs(of: win)
         guard !all.isEmpty else {
-            return Keys.command("w") ? "Closed the tab" : nil
+            return Keys.command("w") ? ("Closed the tab", nil) : nil
         }
 
         var target: AXUIElement?
@@ -172,6 +195,7 @@ enum AX {
         }
 
         guard let tab = target else { return nil }
+        let anchor = normalizedCenter(of: tab)
         _ = press(tab)                       // select it first
         usleep(70_000)
         if let close = children(tab).first(where: { role($0) == "AXButton" }) {
@@ -180,10 +204,10 @@ enum AX {
             _ = Keys.command("w")
         }
         let clean = matchedName.split(separator: "\u{2014}").first.map(String.init) ?? matchedName
-        return "Closed \(clean.trimmingCharacters(in: .whitespaces))"
+        return ("Closed \(clean.trimmingCharacters(in: .whitespaces))", anchor)
     }
 
-    static func selectTab(matching query: String) -> String? {
+    static func selectTab(matching query: String) -> (message: String, anchor: CGPoint?)? {
         func bestTab(in win: AXUIElement) -> (AXUIElement, String, Int)? {
             let all = tabs(of: win)
             guard !all.isEmpty else { return nil }
@@ -197,9 +221,10 @@ enum AX {
         }
 
         if let win = focusedWindow(), let hit = bestTab(in: win) {
+            let anchor = normalizedCenter(of: hit.0)
             _ = press(hit.0)
             let clean = hit.1.split(separator: "\u{2014}").first.map(String.init) ?? hit.1
-            return "Switched to \(clean.trimmingCharacters(in: .whitespaces))"
+            return ("Switched to \(clean.trimmingCharacters(in: .whitespaces))", anchor)
         }
 
         // Also check running browsers if another app is currently frontmost.
@@ -211,11 +236,12 @@ enum AX {
             guard let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement] else { continue }
             for win in wins {
                 if let hit = bestTab(in: win) {
+                    let anchor = normalizedCenter(of: hit.0)
                     app.activate()
                     AXUIElementPerformAction(win, kAXRaiseAction as CFString)
                     _ = press(hit.0)
                     let clean = hit.1.split(separator: "\u{2014}").first.map(String.init) ?? hit.1
-                    return "Switched to \(clean.trimmingCharacters(in: .whitespaces))"
+                    return ("Switched to \(clean.trimmingCharacters(in: .whitespaces))", anchor)
                 }
             }
         }
@@ -238,7 +264,7 @@ enum AX {
 
     /// "click Export" walks the menu bar and presses the matching item.
     /// "click the File menu" just opens the menu and leaves it up.
-    static func clickMenu(_ name: String, openOnly: Bool) -> String? {
+    static func clickMenu(_ name: String, openOnly: Bool) -> (message: String, anchor: CGPoint?)? {
         guard let app = frontApp() else { return nil }
         let pid = app.processIdentifier
         let bars = menuBarItems(pid: pid)
@@ -246,8 +272,9 @@ enum AX {
 
         if openOnly {
             for bar in bars where Fuzzy.score(name, title(bar)) > 500 {
+                let anchor = normalizedCenter(of: bar)
                 _ = press(bar)
-                return "Opened the \(title(bar)) menu"
+                return ("Opened the \(title(bar)) menu", anchor)
             }
             return nil
         }
@@ -264,8 +291,9 @@ enum AX {
         }
 
         if let best, best.1 >= 450 {
+            let anchor = normalizedCenter(of: best.0)
             _ = press(best.0)
-            return "Clicked \(title(best.0))"
+            return ("Clicked \(title(best.0))", anchor)
         }
         Keys.escape()
         return nil
@@ -275,7 +303,7 @@ enum AX {
 
     /// Inspects the accessibility element at a normalized screen-down gaze point
     /// and presses it when interactive (Dock icon, button, tab, link, menu).
-    static func touchAt(normalizedGaze p: CGPoint) -> String? {
+    static func touchAt(normalizedGaze p: CGPoint) -> (message: String, anchor: CGPoint?)? {
         guard isTrustedLive(),
               let screen = NSScreen.main ?? NSScreen.screens.first,
               let primary = NSScreen.screens.first else { return nil }
@@ -291,8 +319,10 @@ enum AX {
             guard err == .success, let hit else { continue }
             if let target = interactiveAncestor(of: hit) {
                 let name = title(target)
+                let anchor = normalizedCenter(of: target)
                 guard press(target) else { continue }
-                return name.isEmpty ? "Touched element" : "Touched \u{00B7} \(name)"
+                let msg = name.isEmpty ? "Touched element" : "Touched \u{00B7} \(name)"
+                return (msg, anchor)
             }
         }
         return nil
