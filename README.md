@@ -160,8 +160,8 @@ docs/design.html        feasibility and design brief
 
 ## Roadmap
 
-1. Gaze cursor on a click-through overlay with magnetic snapping to AX elements
-2. Voice-only target resolution for windows and controls beyond tabs and menus
+1. Gaze cursor on a click-through overlay with edge reach and posture recalibration — **done**
+2. Gaze-pointed `open`, `okay`, `click` and `right click` on real AX elements — **done**
 3. Dwell-to-click and confirm gestures
 4. Windows port, deliberately after the macOS loop is solid
 
