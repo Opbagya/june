@@ -108,29 +108,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startGazeIfReady() {
         let needGaze = GazeModelStore.exists && session.showGazeDot
-        let needShake = session.lidTapTouch
-        guard state.running, state.camera == .granted, (needGaze || needShake) else {
+        guard state.running, state.camera == .granted, needGaze else {
             stopGaze()
             return
         }
         session.gaze.reloadModel()
-        session.gaze.detectShake = needShake
 
         session.gaze.onGaze = { [weak self] point, found, _ in
             guard let self, self.state.running else { return }
             let active = (found && GazeModelStore.exists) ? point : nil
-            self.session.recordGaze(active)
+            self.session.lastGaze = active
             if self.session.showGazeDot && GazeModelStore.exists {
                 self.session.gazeDot.move(to: active)
             } else {
                 self.session.gazeDot.hide()
-            }
-        }
-
-        session.gaze.onCameraShake = { [weak self] date, strength, rigidBurst in
-            guard let self, self.state.running, self.session.lidTapTouch else { return }
-            if self.session.tapFusion.recordCamera(at: date, strength: strength, rigidBurst: rigidBurst) {
-                self.handleLidTap(at: date)
             }
         }
 
@@ -144,28 +135,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func stopGaze() {
         session.gaze.stop()
-        session.gaze.detectShake = false
         session.gaze.onGaze = nil
-        session.gaze.onCameraShake = nil
         session.gaze.onPostureAdjusted = nil
-        session.tapFusion.reset()
-        session.recordGaze(nil)
+        session.lastGaze = nil
         session.gazeDot.hide()
-    }
-
-    private func handleLidTap(at tapDate: Date = Date()) {
-        if let gaze = session.stablePreTapGaze(before: tapDate) {
-            if let hit = AX.touchAt(normalizedGaze: gaze) {
-                if let anchor = hit.anchor {
-                    session.gaze.reinforceTarget(anchor)
-                }
-                session.say(hit.message, style: .success, hold: 1.8)
-            } else {
-                session.say("Screen tap detected", style: .info, hold: 1.2)
-            }
-        } else {
-            session.say("Tap detected", style: .info, hold: 1.2)
-        }
     }
 
     // MARK: - Calibration
@@ -245,13 +218,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         session.speech.onError = { [weak self] message in
             self?.session.say(message, style: .error, hold: 4)
-        }
-
-        session.speech.onMicThump = { [weak self] date, strength in
-            guard let self, self.state.running, self.session.lidTapTouch else { return }
-            if self.session.tapFusion.recordMic(at: date, strength: strength) {
-                self.handleLidTap()
-            }
         }
     }
 
@@ -484,20 +450,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dictate.state = session.dictating ? .on : .off
             menu.addItem(dictate)
 
-            if state.camera == .granted {
-                if GazeModelStore.exists {
-                    let gazeItem = NSMenuItem(title: "Show Gaze Dot",
-                                              action: #selector(toggleGazeDot), keyEquivalent: "g")
-                    gazeItem.target = self
-                    gazeItem.state = session.showGazeDot ? .on : .off
-                    menu.addItem(gazeItem)
-                }
-
-                let tapItem = NSMenuItem(title: "Lid Tap Touch (\(session.gaze.shakeMethod.rawValue))",
-                                         action: #selector(toggleLidTapTouch), keyEquivalent: "t")
-                tapItem.target = self
-                tapItem.state = session.lidTapTouch ? .on : .off
-                menu.addItem(tapItem)
+            if state.camera == .granted, GazeModelStore.exists {
+                let gazeItem = NSMenuItem(title: "Show Gaze Dot",
+                                          action: #selector(toggleGazeDot), keyEquivalent: "g")
+                gazeItem.target = self
+                gazeItem.state = session.showGazeDot ? .on : .off
+                menu.addItem(gazeItem)
             }
 
             let undo = NSMenuItem(title: "Undo Last Action",
@@ -571,14 +529,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleGazeDot() {
         session.showGazeDot.toggle()
         startGazeIfReady()
-        updateStatusItem()
-    }
-
-    @objc private func toggleLidTapTouch() {
-        session.lidTapTouch.toggle()
-        startGazeIfReady()
-        session.say(session.lidTapTouch ? "Lid tap touch on" : "Lid tap touch off",
-                    style: .info, hold: 1.4)
         updateStatusItem()
     }
 

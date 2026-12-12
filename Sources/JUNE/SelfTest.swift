@@ -14,7 +14,6 @@ enum SelfTest {
         dictation()
         fuzzy()
         gaze()
-        tap()
         values()
         print("")
         print(failures == 0 ? "PASS \(checks) checks" : "FAIL \(failures)/\(checks) checks")
@@ -390,84 +389,6 @@ enum SelfTest {
             check("patch puts the pupil right of centre", col >= 3 && col <= 5)
             check("patch puts the pupil near the top", row <= 1)
         }
-    }
-
-    private static func tap() {
-        section("tap")
-
-        let mic = MicThumpDetector()
-        // Sustained speech sine-like energy should NOT trigger a thump.
-        var speech = [Float](repeating: 0.04, count: 1024)
-        for i in 0..<speech.count where i % 2 == 1 { speech[i] = -0.04 }
-        check("steady speech does not trigger mic thump",
-              mic.feed(samples: &speech, count: speech.count) == nil)
-
-        // Sharp short lid-tap spike (high crest factor + >5x baseline) MUST trigger.
-        var impulse = [Float](repeating: 0.002, count: 1024)
-        for i in 100..<108 { impulse[i] = 0.22 }
-        check("sharp impulse triggers mic thump",
-              mic.feed(samples: &impulse, count: impulse.count, now: Date().addingTimeInterval(0.4)) != nil)
-
-        // Corner-strip shift check: rigid (+2, 0) shift in both background corners.
-        let sz = 28
-        var prev = [UInt8](repeating: 180, count: sz * sz)
-        var curSame = [UInt8](repeating: 180, count: sz * sz)
-        var curOpp = [UInt8](repeating: 180, count: sz * sz)
-        for r in 6..<22 {
-            prev[r * sz + 12] = 40; prev[r * sz + 13] = 40
-            curSame[r * sz + 14] = 40; curSame[r * sz + 15] = 40
-            curOpp[r * sz + 10] = 40; curOpp[r * sz + 11] = 40
-        }
-        let rigidRes = CameraShakeDetector.measureCornerShift(
-            prevL: prev, prevR: prev, curL: curSame, curR: curSame, size: sz
-        )
-        check("corner-strip measures rigid 2px camera shift",
-              abs(rigidRes.shift - 2.0) < 0.25 && rigidRes.rigid)
-        let oppRes = CameraShakeDetector.measureCornerShift(
-            prevL: prev, prevR: prev, curL: curSame, curR: curOpp, size: sz
-        )
-        check("corner-strip rejects opposing non-rigid corner motion", !oppRes.rigid)
-
-        // Fusion: requires both mic + camera within 220 ms (or rigidBurst) and enforces 650 ms cooldown.
-        let fusion = TapFusion()
-        let t0 = Date()
-        check("mic alone does not fire", !fusion.recordMic(at: t0, strength: 0.2))
-        check("camera within 100ms confirms tap",
-              fusion.recordCamera(at: t0.addingTimeInterval(0.10), strength: 1.5))
-        check("cooldown blocks double tap at 300ms",
-              !fusion.recordMic(at: t0.addingTimeInterval(0.30), strength: 0.2)
-              && !fusion.recordCamera(at: t0.addingTimeInterval(0.32), strength: 1.5))
-        let t1 = t0.addingTimeInterval(1.0)
-        _ = fusion.recordMic(at: t1, strength: 0.2)
-        check("after cooldown + >220ms skew does not fire",
-              !fusion.recordCamera(at: t1.addingTimeInterval(0.35), strength: 1.5))
-        check("silent rigid corner-shake burst fires after cooldown",
-              fusion.recordCamera(at: t1.addingTimeInterval(0.8), strength: 1.4, rigidBurst: true))
-
-        // Optical-flow slight-touch detector (exposure-immune sub-pixel background shift).
-        let fw = 64, fh = 48
-        func flowPatch(sx: Double, sy: Double, bias: Double = 0) -> [UInt8] {
-            var b = [UInt8](repeating: 0, count: fw * fh)
-            for y in 0..<fh {
-                for x in 0..<fw {
-                    let fx = Double(x) - sx
-                    let fy = Double(y) - sy
-                    let v = bias + 140.0 + 30.0 * tanh((fx - 28.0) / 2.5) + 18.0 * sin(fy * 0.16)
-                    b[y * fw + x] = UInt8(min(255, max(0, v)))
-                }
-            }
-            return b
-        }
-        let fRef = flowPatch(sx: 0, sy: 0)
-        let fExp = flowPatch(sx: 0, sy: 0, bias: 8)
-        let fSlight = flowPatch(sx: 0.35, sy: 0.15)
-        let fOpp = flowPatch(sx: -0.35, sy: -0.15)
-        let expRes = CameraShakeDetector.measureOpticalFlow(prevL: fRef, prevR: fRef, curL: fExp, curR: fExp, w: fw, h: fh)
-        check("optical flow ignores exposure jump with zero motion", expRes.shift < 0.05)
-        let slightRes = CameraShakeDetector.measureOpticalFlow(prevL: fRef, prevR: fRef, curL: fSlight, curR: fSlight, w: fw, h: fh)
-        check("optical flow catches slight 0.35px glass touch", slightRes.shift > 0.25 && slightRes.rigid)
-        let oppFlow = CameraShakeDetector.measureOpticalFlow(prevL: fRef, prevR: fRef, curL: fSlight, curR: fOpp, w: fw, h: fh)
-        check("optical flow rejects opposing non-rigid corner motion", !oppFlow.rigid)
     }
 
     private static func values() {
