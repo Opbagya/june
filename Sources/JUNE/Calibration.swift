@@ -514,7 +514,7 @@ final class CalibrationCanvas: NSView {
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
                 .foregroundColor: NSColor(calibratedWhite: 0.55, alpha: 1)
             ]
-            (hint as NSString).draw(at: NSPoint(x: 24, y: bounds.height - 34),
+            (hint as NSString).draw(at: NSPoint(x: 64, y: bounds.height - 34),
                                     withAttributes: attributes)
         }
 
@@ -523,7 +523,7 @@ final class CalibrationCanvas: NSView {
                 .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular),
                 .foregroundColor: NSColor(calibratedWhite: 0.62, alpha: 1)
             ]
-            (stats as NSString).draw(at: NSPoint(x: 24, y: 20), withAttributes: attributes)
+            (stats as NSString).draw(at: NSPoint(x: 64, y: 20), withAttributes: attributes)
         }
 
         let barY = bounds.height - 12
