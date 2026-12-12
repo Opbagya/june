@@ -1518,7 +1518,8 @@
     <li><strong>Tighter <span class="k">GazeExtent.default</span> (<span class="k">0.37..0.63</span>) + live Test-1 updates:</strong> every 10 frames during Test 1 once 24 samples are collected, <span class="k">liveExtent</span> updates live (<span class="k">0.78×</span>) so the hollow ring reaches all 4 corner circles right inside Test 1.</li>
     <li><strong>Desktop <span class="k">EdgeReachAssist</span>:</strong> when running calibrated on the desktop (<span class="k">fitted &amp;&amp; !collecting</span>), holding gaze steadily in the outer 22% band on any of the 4 sides for ≥0.28 s smoothly carries the dot to the outermost bezel (<span class="k">0.005</span> / <span class="k">0.995</span>), releasing instantly when eyes look back toward center.</li>
   </ul>
-  <h3>15.32 · <span class="k">PostureRecalibrator</span> for 1°–2° lid-angle &amp; laptop moves on top of <span class="k">new-base-v3</span></h3>
+  <h3>15.32 · <span class="k">PostureRecalibrator</span> for 1°–2° lid-angle &amp; laptop moves (<span class="k">new-base-v3</span>)</h3>
+  <p><strong>Baseline tagged:</strong> <span class="k">new-base-v3</span> on GitHub (<span class="k">Opbagya/june</span>) points to this verified build.</p>
   <p><strong>Now (zero changes to <span class="k">7cdbc0e</span>'s calibration or stationary gaze math):</strong> <span class="k">PostureRecalibrator</span> runs purely as a desktop layer over <span class="k">GazeModel</span> output (<span class="k">fitted &amp;&amp; !collecting</span>):</p>
   <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
     <li><strong>Stationary guarantee:</strong> while the laptop and lid are still, background offset stays completely frozen (never drifts when reading on the left or right).</li>
