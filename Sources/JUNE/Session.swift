@@ -78,6 +78,8 @@ final class TapFusion {
     }
 
     func recordCamera(at date: Date = Date(), strength: Double, rigidBurst: Bool = false) -> Bool {
+        // Camera background-strip shake fires directly on a crisp tap impulse
+        // (touches on glass rarely produce an audible microphone thump).
         if rigidBurst, date.timeIntervalSince(lastFired) >= cooldown {
             lastFired = date
             lastMic = nil

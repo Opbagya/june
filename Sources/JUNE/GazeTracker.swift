@@ -259,7 +259,7 @@ struct GazeModel {
             den += dp * dp
         }
         guard den > 1e-8 else { return }
-        let gain = min(2.4, max(0.85, num / den))
+        let gain = min(1.85, max(0.85, num / den))
         let offset = ym - gain * pm
         for i in 1..<w.count { w[i] *= gain }
         w[0] = w[0] * gain + offset
@@ -342,8 +342,8 @@ enum GazeModelStore {
         } else {
             posture = .zero
         }
-        // Always start cleanly from calibrated model weights (zero background drift).
-        return GazeModel(wx: x, wy: y, extent: extent, posture: posture, biasX: 0, biasY: 0)
+        let by = UserDefaults.standard.double(forKey: keyBiasY)
+        return GazeModel(wx: x, wy: y, extent: extent, posture: posture, biasX: 0, biasY: by)
     }
 
     static func save(_ model: GazeModel, frames: Int, error: Double) {
@@ -490,11 +490,20 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.fitted = self.model != nil
             self.smoothed = nil
             self.recent.removeAll()
+            self.slowPosture = nil
+            self.settledPosture = self.model?.posture
+            self.fixationMean = nil
+            self.fixationTicks = 0
         }
     }
 
     func reinforceTarget(_ screenTarget: CGPoint) {}
-    func notifyHUDVisible(at date: Date = Date()) {}
+
+    func notifyHUDVisible(at date: Date = Date()) {
+        queue.async {
+            self.hudVisibleUntil = date.addingTimeInterval(1.4)
+        }
+    }
 
     /// Instant recenter (optional manual fallback for "recenter gaze").
     func recenterToPoint(_ target: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> Bool {
@@ -840,12 +849,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             }
         }
 
-        // Pure new-base-v2 (7cdbc0e) gaze prediction + smoothing.
+        // Restore 7cdbc0e eye-only gaze math + vertical-only lid/laptop posture
+        // compensation (horizontal biasX is never modified by fixations).
+        let postureOffset = updatePosture(extracted.posture, now: now)
         let provisional = !fitted
-        let raw = model?.point(features) ?? Self.rough(features, extent: liveExtent ?? .default)
+        let raw = model?.point(features, postureOffset: postureOffset)
+               ?? Self.rough(features, extent: liveExtent ?? .default)
 
         lastRawPoint = raw
         lastRawAt = now
+        adaptVerticalBias(raw: raw, now: now)
         let point = smooth(raw)
 
         if debug, frames % 30 == 0 {
@@ -866,6 +879,118 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let y = 0.5 + ny * 0.46
         return CGPoint(x: min(0.97, max(0.03, x)),
                        y: min(0.97, max(0.03, y)))
+    }
+
+    // MARK: Background lid-tilt / laptop-move vertical recalibration
+
+    private func updatePosture(_ cur: GazePosture, now: Date) -> CGPoint {
+        guard fitted, !collecting, let m = model else { return .zero }
+
+        let slow: GazePosture
+        if let prev = slowPosture {
+            let a = 0.032
+            slow = GazePosture(
+                pitch: prev.pitch + (cur.pitch - prev.pitch) * a,
+                faceX: prev.faceX + (cur.faceX - prev.faceX) * a,
+                faceY: prev.faceY + (cur.faceY - prev.faceY) * a,
+                faceWidth: prev.faceWidth + (cur.faceWidth - prev.faceWidth) * a
+            )
+        } else {
+            slow = cur
+        }
+        slowPosture = slow
+
+        if let settled = settledPosture, settled.faceWidth > 0.05 {
+            let moved = abs(slow.faceY - settled.faceY) > 0.040
+                     || abs(slow.faceX - settled.faceX) > 0.060
+                     || abs(slow.faceWidth - settled.faceWidth) > 0.025
+                     || abs(slow.pitch - settled.pitch) > 0.06
+            if moved {
+                if postureTransitionSince == nil {
+                    postureTransitionSince = now
+                } else if now.timeIntervalSince(postureTransitionSince!) >= 1.0,
+                          abs(cur.faceY - slow.faceY) < 0.025,
+                          abs(cur.faceX - slow.faceX) < 0.03 {
+                    settledPosture = slow
+                    postureTransitionSince = nil
+                    fixationMean = nil
+                    fixationTicks = 0
+                    postureBoostUntil = now.addingTimeInterval(12.0)
+                    if now.timeIntervalSince(lastPostureNoticeAt) >= 12.0 {
+                        lastPostureNoticeAt = now
+                        DispatchQueue.main.async {
+                            self.onPostureAdjusted?("Adjusted gaze to new screen position")
+                        }
+                    }
+                }
+            } else {
+                postureTransitionSince = nil
+            }
+        } else if slow.faceWidth > 0.05 {
+            settledPosture = slow
+        }
+
+        guard m.posture.faceWidth > 0.05 else { return .zero }
+        let dyFace = slow.faceY - m.posture.faceY
+        let dPitch = slow.pitch - m.posture.pitch
+        var dy = 0.0
+        if abs(dyFace) > 0.020 { dy += dyFace * 0.48 }
+        if abs(dPitch) > 0.035 { dy += dPitch * 0.25 }
+        dy = min(0.18, max(-0.18, dy))
+        return CGPoint(x: 0, y: dy)
+    }
+
+    private func adaptVerticalBias(raw: CGPoint, now: Date) {
+        guard fitted, !collecting, var m = model else { return }
+
+        if let anchor = steadyAnchor, hypot(raw.x - anchor.x, raw.y - anchor.y) <= 0.04 {
+            steadyAnchor = CGPoint(x: anchor.x * 0.8 + raw.x * 0.2,
+                                   y: anchor.y * 0.8 + raw.y * 0.2)
+        } else {
+            steadyAnchor = raw
+            steadySince = now
+            return
+        }
+
+        guard now.timeIntervalSince(steadySince) >= 0.45 else { return }
+
+        // HUD glance anchor: gently keeps vertical bias accurate near the top bar.
+        if now < hudVisibleUntil,
+           raw.x >= 0.28, raw.x <= 0.72, raw.y <= 0.22 {
+            m.biasY = min(0.22, max(-0.22, m.biasY + (0.04 - Double(raw.y)) * 0.04))
+            model = m
+            if now.timeIntervalSince(lastBiasSaveAt) >= 4.0 {
+                lastBiasSaveAt = now
+                GazeModelStore.saveBias(x: 0, y: m.biasY)
+            }
+            return
+        }
+
+        // Only adjust vertical biasY (never biasX). When a lid/laptop move just
+        // settled (postureBoostUntil), accept even top/bottom stuck fixations so
+        // a top-center-stuck dot pulls cleanly back to center.
+        let boost = now < postureBoostUntil
+        let yMin: CGFloat = boost ? 0.02 : 0.14
+        let yMax: CGFloat = boost ? 0.96 : 0.86
+        guard raw.x >= 0.16, raw.x <= 0.84, raw.y >= yMin, raw.y <= yMax else { return }
+
+        let emaAlpha = boost ? 0.055 : 0.010
+        if let fm = fixationMean {
+            fixationMean = CGPoint(x: fm.x + (raw.x - fm.x) * emaAlpha,
+                                   y: fm.y + (raw.y - fm.y) * emaAlpha)
+        } else {
+            fixationMean = raw
+        }
+        fixationTicks += 1
+        guard fixationTicks % (boost ? 12 : 20) == 0, let fm = fixationMean else { return }
+
+        let step = boost ? 0.18 : 0.04
+        m.biasY = min(0.22, max(-0.22, m.biasY + (0.48 - Double(fm.y)) * step))
+        model = m
+        if now.timeIntervalSince(lastBiasSaveAt) >= 4.0 {
+            lastBiasSaveAt = now
+            GazeModelStore.saveBias(x: 0, y: m.biasY)
+        }
     }
 
     // MARK: Counters
@@ -1276,13 +1401,13 @@ final class CameraShakeDetector {
     private var baseline: Double = 0.25
     private var lastTrigger: Date = .distantPast
 
-    private let tinyW = 320
+    private let tinyW = 160
     private let tinyH = 180
     private let threshold: Double = {
         if let raw = ProcessInfo.processInfo.environment["JUNE_SHAKE_THRESHOLD"], let v = Double(raw) {
             return v
         }
-        return 0.38
+        return 0.36
     }()
 
     func feed(pixel: CVPixelBuffer,
@@ -1295,9 +1420,16 @@ final class CameraShakeDetector {
         let measured: (shift: Double, rigid: Bool)?
         switch method {
         case .vision:
-            measured = measureVision(pixel: pixel, fullW: fullW, fullH: fullH).map { ($0, false) }
+            measured = measureVision(pixel: pixel, fullW: fullW, fullH: fullH).map { ($0, true) }
         case .corner:
-            measured = measureCorner(pixel: pixel, fullW: fullW, fullH: fullH)
+            if let corner = measureCorner(pixel: pixel, fullW: fullW, fullH: fullH),
+               corner.contrast >= 8 {
+                measured = (corner.shift, corner.rigid)
+            } else {
+                // Smooth/plain wall in corners: fall back to background-only side strips
+                // via Vision so even subtle glass touches register without mic audio.
+                measured = measureVision(pixel: pixel, fullW: fullW, fullH: fullH).map { ($0, true) }
+            }
         }
 
         guard let measured, measured.shift.isFinite else { return nil }
@@ -1306,15 +1438,18 @@ final class CameraShakeDetector {
         let spike = shift - prevBaseline
         baseline = min(1.2, prevBaseline * 0.85 + shift * 0.15)
 
-        guard shift >= threshold, spike >= 0.25,
+        guard shift >= threshold, spike >= 0.24,
               now.timeIntervalSince(lastTrigger) >= 0.25 else {
             return nil
         }
         lastTrigger = now
-        let rigidBurst = method == .corner && measured.rigid && prevBaseline < 0.32 && shift >= 0.85 && spike >= 0.60
+        let rigidBurst = measured.rigid && prevBaseline < 0.45 && shift >= threshold && spike >= 0.24
         return (shift, rigidBurst)
     }
 
+    /// Background-only side-strip registration: copies only the outer left 24%
+    /// and outer right 24% of the frame (skipping the middle face area) into
+    /// a 160×180 buffer, so head turns don't trigger while glass touches do.
     private func measureVision(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> Double? {
         if curTiny == nil {
             CVPixelBufferCreate(nil, tinyW, tinyH, kCVPixelFormatType_32BGRA, nil, &curTiny)
@@ -1329,13 +1464,20 @@ final class CameraShakeDetector {
             let dStride = CVPixelBufferGetBytesPerRow(dst)
             let sPtr = sBase.assumingMemoryBound(to: UInt32.self)
             let dPtr = dBase.assumingMemoryBound(to: UInt32.self)
+            let half = tinyW / 2
+            let rightStart = (fullW * 3) / 4
+            let stripW = max(1, fullW / 4)
             for y in 0..<tinyH {
                 let sy = (y * fullH) / tinyH
                 let sRow = sPtr + sy * (sStride / 4)
                 let dRow = dPtr + y * (dStride / 4)
-                for x in 0..<tinyW {
-                    let sx = (x * fullW) / tinyW
+                for x in 0..<half {
+                    let sx = (x * stripW) / half
                     dRow[x] = sRow[sx]
+                }
+                for x in 0..<half {
+                    let sx = rightStart + (x * stripW) / half
+                    dRow[half + x] = sRow[sx]
                 }
             }
         }
@@ -1356,7 +1498,7 @@ final class CameraShakeDetector {
             return nil
         }
         guard let obs = req.results?.first as? VNImageTranslationAlignmentObservation else { return nil }
-        let tx = Double(obs.alignmentTransform.tx) * Double(fullW) / Double(tinyW)
+        let tx = Double(obs.alignmentTransform.tx) * Double(fullW) / Double(tinyW * 2)
         let ty = Double(obs.alignmentTransform.ty) * Double(fullH) / Double(tinyH)
         return hypot(tx, ty)
     }
@@ -1365,7 +1507,7 @@ final class CameraShakeDetector {
     /// patches in the top-left and top-right corners (outside the face), finds
     /// the SAD minimum in [-4..4] with parabolic sub-pixel refinement, and
     /// checks whether both corners shifted coherently (rigid lid shake).
-    private func measureCorner(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> (shift: Double, rigid: Bool)? {
+    private func measureCorner(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> (shift: Double, rigid: Bool, contrast: Int)? {
         let size = 28
         let padX = max(8, Int(Double(fullW) * 0.04))
         let padY = max(8, Int(Double(fullH) * 0.06))
@@ -1378,25 +1520,29 @@ final class CameraShakeDetector {
         let stride = CVPixelBufferGetBytesPerRow(pixel)
         let bytes = base.assumingMemoryBound(to: UInt8.self)
 
-        func grabPatch(x0: Int, y0: Int) -> [UInt8] {
+        func grabPatch(x0: Int, y0: Int) -> ([UInt8], Int) {
             var buf = [UInt8](repeating: 0, count: size * size)
+            var lo = 255, hi = 0
             for r in 0..<size {
                 let rowOff = (y0 + r) * stride
                 for c in 0..<size {
                     let o = rowOff + (x0 + c) * 4
                     let y = (Int(bytes[o]) * 29 + Int(bytes[o + 1]) * 150 + Int(bytes[o + 2]) * 77) >> 8
                     buf[r * size + c] = UInt8(y)
+                    if y < lo { lo = y }
+                    if y > hi { hi = y }
                 }
             }
-            return buf
+            return (buf, hi - lo)
         }
 
-        let curL = grabPatch(x0: padX, y0: padY)
-        let curR = grabPatch(x0: rx, y0: padY)
+        let (curL, cL) = grabPatch(x0: padX, y0: padY)
+        let (curR, cR) = grabPatch(x0: rx, y0: padY)
         defer { prevCornerL = curL; prevCornerR = curR }
         guard let pL = prevCornerL, let pR = prevCornerR else { return nil }
 
-        return Self.measureCornerShift(prevL: pL, prevR: pR, curL: curL, curR: curR, size: size)
+        let res = Self.measureCornerShift(prevL: pL, prevR: pR, curL: curL, curR: curR, size: size)
+        return (res.shift, res.rigid, max(cL, cR))
     }
 
     static func measureCornerShift(prevL: [UInt8], prevR: [UInt8],

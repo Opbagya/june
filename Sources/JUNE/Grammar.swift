@@ -235,19 +235,19 @@ enum Grammar {
 
         case "brighter":
             if let n = number(in: s) { return .brightnessBy(Double(n) / 100.0) }
-            return .brightnessBy(0.12)
+            return .brightnessBy(0.05)
 
         case "darker", "dim":
             if let n = number(in: s) { return .brightnessBy(-Double(n) / 100.0) }
-            return .brightnessBy(-0.12)
+            return .brightnessBy(-0.05)
 
         case "louder":
             if let n = number(in: s) { return .volumeBy(Double(n) / 100.0) }
-            return .volumeBy(0.10)
+            return .volumeBy(0.05)
 
         case "quieter", "softer":
             if let n = number(in: s) { return .volumeBy(-Double(n) / 100.0) }
-            return .volumeBy(-0.10)
+            return .volumeBy(-0.05)
 
         case "increase", "raise", "boost":
             let step = number(in: s).map { Double($0) / 100.0 } ?? 0.05
@@ -278,8 +278,8 @@ enum Grammar {
             if s.contains("mute") || s.contains("sound off") { return .mute(true) }
             if s.contains("bright") { return .brightnessBy(s.contains("down") || s.contains("low") ? -0.05 : 0.05) }
             if s.contains("vol") { return .volumeBy(s.contains("down") || s.contains("low") ? -0.05 : 0.05) }
-            if s.contains("up") { return .adjust(0.10) }
-            if s.contains("down") { return .adjust(-0.10) }
+            if s.contains("up") { return .adjust(0.05) }
+            if s.contains("down") { return .adjust(-0.05) }
             return nil
 
         case "mute":
@@ -389,8 +389,8 @@ enum Grammar {
         if small.contains(where: s.contains) {
             return s.contains("less") ? -0.05 : 0.05
         }
-        if s == "more" || s == "turn it up" { return 0.10 }
-        if s == "less" || s == "turn it down" { return -0.10 }
+        if s == "more" || s == "turn it up" { return 0.05 }
+        if s == "less" || s == "turn it down" { return -0.05 }
         return nil
     }
 

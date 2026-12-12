@@ -152,7 +152,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.23 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.24 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1495,11 +1495,23 @@
   <h3>15.28 · Restored exact <span class="k">new-base-v2</span> (<span class="k">7cdbc0e</span>) gaze math &amp; pupil bounds</h3>
   <p><strong>Cancelled (v0.23):</strong> post-v2 gaze accuracy experiments in <span class="k">GazeTracker.swift</span> — specifically <span class="k">0.08/0.055</span> openness floor, <span class="k">0.04/0.03</span> lower eyelash trim, <span class="k">0.94×</span> Test-1 scaling, background <span class="k">adaptBackgroundBias</span> / <span class="k">updatePosture</span>, and <span class="k">EdgeReachAssist</span>. In live calibration, those degraded horizontal edge reach compared to the clean <span class="k">7cdbc0e</span> baseline.</p>
   <p><strong>Now:</strong> gaze calibration and live accuracy math match <span class="k">7cdbc0e</span> (<span class="k">new-base-v2</span>) verbatim — <span class="k">0.16</span> horizontal / <span class="k">0.10</span> bottom / <span class="k">0.04</span> top eye-box margins, <span class="k">openness &gt; 0.12</span>, <span class="k">0.68×</span> symmetric horizontal envelope in Test 1, and pure <span class="k">GazeModel.point(features)</span> with zero background bias drift — while keeping the v0.20–v0.22 2-test calibration UI, Angel icon &amp; menu bar emblem, Spotlight single bundle, Dock persistence, corner-strip lid tap, and patient voice endpointer intact.</p>
+  <h3>15.29 · Vertical lid-move background recalibration, universal 5% steps, and camera-only background-strip glass touch</h3>
+  <p><strong>Cancelled (v0.24):</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li>Requiring an audible <span class="k">MicThumpDetector</span> impulse for gentle glass touches (soft finger touches on the MacBook screen shake the camera visibly without creating a mic spike), and running <span class="k">VNTranslationalImageRegistrationRequest</span> on the full frame including the center face region.</li>
+    <li>Using 10%–12% steps on <em>brighter</em>, <em>darker</em>, <em>louder</em>, <em>quieter</em>, <em>more</em>, and <em>less</em> instead of consistent 5% increments, and letting background drift modify horizontal <span class="k">biasX</span> or reject top-stuck fixations (<span class="k">raw.y &lt; 0.16</span>).</li>
+  </ul>
+  <p><strong>Now:</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Automatic vertical lid/laptop-move recalibration (zero horizontal drift):</strong> keeps <span class="k">7cdbc0e</span>'s eye-only horizontal math completely untouched (<span class="k">biasX = 0</span>), while <span class="k">updatePosture</span> + <span class="k">adaptVerticalBias</span> detect lid-angle or laptop shifts (<span class="k">faceY / faceX / faceWidth / pitch</span>), apply vertical angle offset, and boost vertical-only steady-fixation re-centering (<span class="k">biasY</span>) even when gaze was pushed near the top or bottom bezel (plus capped <span class="k">rescale</span> gain at <span class="k">1.85×</span>).</li>
+    <li><strong>Consistent 5% volume &amp; brightness steps:</strong> <em>brighter</em>, <em>darker</em>, <em>louder</em>, <em>quieter</em>, <em>more</em>, <em>less</em>, <em>increase</em>, <em>reduce</em>, <em>turn up</em>, and <em>turn down</em> all step by <strong>5%</strong> (<span class="k">±0.05</span>).</li>
+    <li><strong>Camera-driven silent glass touch:</strong> <span class="k">CameraShakeDetector</span> evaluates the 40-line sub-pixel corner-patch check and automatically falls back to <span class="k">VNTranslationalImageRegistrationRequest</span> on a <strong>background-only 160×180 side-strip buffer</strong> (left 25% + right 25%, masking out the face center) when corner walls are low-contrast — firing <span class="k">AX.touchAt</span> via pre-tap stable gaze (<span class="k">Session.stablePreTapGaze</span>) on any slight camera tap shake (<span class="k">shift ≥ 0.36 px</span>, <span class="k">spike ≥ 0.24 px</span>) without needing microphone noise.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.23 · 12 Dec 2026<br>
-  v0.2–v0.22 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, transparent Angel icon, feathered menu bar wings, Dock persistence, and patient voice endpointer · <b>v0.23 restores pure <span class="k">new-base-v2</span> (<span class="k">7cdbc0e</span>) gaze calibration &amp; accuracy math while keeping all other v0.22 improvements</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.24 · 12 Dec 2026<br>
+  v0.2–v0.23 covered voice-first control, HUD unslopping, <span class="k">eye-tracking-v1</span>, <span class="k">DictationTranscriber</span>, Angel icon &amp; menu bar emblem, Dock persistence, patient voice endpointer, and <span class="k">new-base-v2</span> gaze math · <b>v0.24 adds vertical lid/laptop background recalibration, universal 5% steps, and camera-only background-strip glass touch</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

@@ -80,7 +80,7 @@ enum SelfTest {
         expectIntent("previous tab") { if case .switchTab(false) = $0 { return true }; return false }
 
         expectIntent("brighter") {
-            if case .brightnessBy(let d) = $0 { return abs(d - 0.12) < 0.001 }
+            if case .brightnessBy(let d) = $0 { return abs(d - 0.05) < 0.001 }
             return false
         }
         expectIntent("brightness 60") {
@@ -92,14 +92,14 @@ enum SelfTest {
             return false
         }
         expectIntent("louder") {
-            if case .volumeBy(let d) = $0 { return abs(d - 0.10) < 0.001 }
+            if case .volumeBy(let d) = $0 { return abs(d - 0.05) < 0.001 }
             return false
         }
         expectIntent("mute") { if case .mute(true) = $0 { return true }; return false }
         expectIntent("unmute") { if case .mute(false) = $0 { return true }; return false }
 
         expectIntent("more") {
-            if case .adjust(let d) = $0 { return abs(d - 0.10) < 0.001 }
+            if case .adjust(let d) = $0 { return abs(d - 0.05) < 0.001 }
             return false
         }
         expectIntent("a bit less") {
