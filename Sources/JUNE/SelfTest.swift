@@ -303,6 +303,15 @@ enum SelfTest {
         let right = GazeTracker.rough(feature(0.32, 0.5))
         check("rough dot: looking up moves it up", up.y < centre.y - 0.05)
         check("rough dot: gaze right moves it right", right.x > centre.x + 0.05)
+
+        // Sustained edge-reach push carries gaze to the bezel and releases on return.
+        var assist = EdgeReachAssist()
+        let tBase = Date()
+        _ = assist.apply(CGPoint(x: 0.11, y: 0.50), now: tBase)
+        let pushedLeft = assist.apply(CGPoint(x: 0.11, y: 0.50), now: tBase.addingTimeInterval(0.85))
+        check("edge-reach carries sustained left gaze to outer bezel", pushedLeft.x < 0.02)
+        let returned = assist.apply(CGPoint(x: 0.32, y: 0.50), now: tBase.addingTimeInterval(0.92))
+        check("edge-reach releases immediately when looking back center", returned.x > 0.30)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,
@@ -360,13 +369,19 @@ enum SelfTest {
             fail("eye patch from synthetic eye")
             return
         }
-        check("eye patch has 24 cells", patch.count == 24)
+        check("patch has 24 cells", patch.count == 24)
         if let dark = patch.enumerated().min(by: { $0.element < $1.element }) {
             let col = dark.offset % GazeFeatures.patchWidth
             let row = dark.offset / GazeFeatures.patchWidth
             check("patch puts the pupil right of centre", col >= 3 && col <= 5)
             check("patch puts the pupil near the top", row <= 1)
         }
+
+        // Squinted / half-closed lid box (openness ~ 0.0625) must still track.
+        let squintBox = [CGPoint(x: 60, y: 38), CGPoint(x: 140, y: 38),
+                         CGPoint(x: 140, y: 43), CGPoint(x: 60, y: 43)]
+        let squintPupil = GazeTracker.pupilCentre(points: squintBox, pixel: pixel)
+        check("squinted half-closed lid still finds pupil", squintPupil != nil)
     }
 
     private static func tap() {
@@ -385,7 +400,27 @@ enum SelfTest {
         check("sharp impulse triggers mic thump",
               mic.feed(samples: &impulse, count: impulse.count, now: Date().addingTimeInterval(0.4)) != nil)
 
-        // Fusion: requires both mic + camera within 220 ms and enforces 650 ms cooldown.
+        // Corner-strip shift check: rigid (+2, 0) shift in both background corners.
+        let sz = 28
+        var prev = [UInt8](repeating: 180, count: sz * sz)
+        var curSame = [UInt8](repeating: 180, count: sz * sz)
+        var curOpp = [UInt8](repeating: 180, count: sz * sz)
+        for r in 6..<22 {
+            prev[r * sz + 12] = 40; prev[r * sz + 13] = 40
+            curSame[r * sz + 14] = 40; curSame[r * sz + 15] = 40
+            curOpp[r * sz + 10] = 40; curOpp[r * sz + 11] = 40
+        }
+        let rigidRes = CameraShakeDetector.measureCornerShift(
+            prevL: prev, prevR: prev, curL: curSame, curR: curSame, size: sz
+        )
+        check("corner-strip measures rigid 2px camera shift",
+              abs(rigidRes.shift - 2.0) < 0.25 && rigidRes.rigid)
+        let oppRes = CameraShakeDetector.measureCornerShift(
+            prevL: prev, prevR: prev, curL: curSame, curR: curOpp, size: sz
+        )
+        check("corner-strip rejects opposing non-rigid corner motion", !oppRes.rigid)
+
+        // Fusion: requires both mic + camera within 220 ms (or rigidBurst) and enforces 650 ms cooldown.
         let fusion = TapFusion()
         let t0 = Date()
         check("mic alone does not fire", !fusion.recordMic(at: t0, strength: 0.2))
@@ -398,6 +433,8 @@ enum SelfTest {
         _ = fusion.recordMic(at: t1, strength: 0.2)
         check("after cooldown + >220ms skew does not fire",
               !fusion.recordCamera(at: t1.addingTimeInterval(0.35), strength: 1.5))
+        check("silent rigid corner-shake burst fires after cooldown",
+              fusion.recordCamera(at: t1.addingTimeInterval(0.8), strength: 1.4, rigidBurst: true))
     }
 
     private static func values() {

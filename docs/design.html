@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JUNE — Gaze + Voice Desktop Control · Feasibility Brief</title>
+<link rel="icon" type="image/png" sizes="32x32" href="../brand/favicon-32.png">
+<link rel="icon" type="image/svg+xml" href="../brand/favicon.svg">
 <style>
   :root{
     --bg:#0b1220; --panel:#0f172a; --panel2:#111c33;
@@ -150,7 +152,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.20 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.21 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1461,11 +1463,26 @@
     <li><strong>Gaze-counted 4-corner rounds in Test 1:</strong> replaces the timer-based 1/5→5/5 dial with real raw quadrant tracking (<span class="k">onRawCorner</span>). Each of the 4 screen-bezel corners turns green as your eyes visit it, and the counter advances (<span class="k">0/5 → 5/5</span>) only after all 4 corners are hit, scaling Test 1 directly to screen corners (<span class="k">0.94×</span>).</li>
     <li><strong>Start / Stop JUNE button:</strong> while running, <em>Start JUNE</em> becomes <em>Stop JUNE</em> (and adds <em>Stop JUNE</em> in the menu bar), turning off microphone and camera completely when stepping away.</li>
   </ul>
+  <h3>15.26 · Official Seraph icon &amp; Spotlight install; horizontal bias fix; bezel edge-reach; squinted eyes; corner-strip lid tap (<span class="k">new-base-v2</span>)</h3>
+  <p><strong>Cancelled (v0.21):</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li>Pulling horizontal <span class="k">biasX</span> toward screen center (<span class="k">0.50</span>) inside <span class="k">adaptBackgroundBias</span> during steady browsing — reading on the left or right half of the display accumulated up to ±16% horizontal bias, stopping left-edge gaze an inch short and shifting bottom Dock taps ~4 icons sideways (e.g. hitting Calendar while looking at Brave Browser).</li>
+    <li>Shipping <span class="k">JUNE.app</span> only inside <span class="k">build/JUNE.app</span> with no icon (<span class="k">AppIcon.icns</span>) and a <span class="k">circle.dashed</span> dotted-circle glyph in the menu bar, which left Spotlight unable to find JUNE.</li>
+    <li>Using <span class="k">VNTranslationalImageRegistrationRequest</span> (<span class="k">vision</span>) as the default lid-tap shake detector and firing <span class="k">AX.touchAt</span> on the post-shake frame, plus clipping 12% off the eye corners and dropping tracking below <span class="k">0.08</span> eye openness.</li>
+    <li>Showing the build-time camera/landmark debug preview by default during calibration (<span class="k">showDebugPreview</span> is now off by default in user-facing builds; press <span class="k">P</span> or set <span class="k">JUNE_GAZE_PREVIEW=1</span> when inspecting landmarks).</li>
+  </ul>
+  <p><strong>Now:</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong>Official Minimal Seraph (Cream) brand kit &amp; Spotlight install:</strong> bundled <span class="k">Resources/AppIcon.icns</span> (Apple HIG warm-cream squircle with charcoal six-winged seraph and deep-pine iris) + <span class="k">Resources/MenuBarIcon.png</span>/<span class="k">@2x.png</span> replacing the dotted circle in the menu bar + complete reusable assets in <span class="k">brand/</span> (transparent marks, SVGs, favicons). <span class="k">scripts/build.sh</span> installs to <span class="k">/Applications/JUNE.app</span> and runs <span class="k">lsregister</span> + <span class="k">mdimport</span> so Spotlight launches JUNE immediately.</li>
+    <li><strong>Horizontal drift fix &amp; 4-side bezel edge-reach (<span class="k">EdgeReachAssist</span>):</strong> cleared stale horizontal bias once via <span class="k">june.gaze.biasCleanV21</span>, restricted background fixation stabilization to vertical <span class="k">biasY</span> only, widened eye-corner horizontal bounds (<span class="k">5%</span> trim instead of <span class="k">12%</span>), and added <span class="k">EdgeReachAssist</span>: looking steadily in any of the 4 outer 17% screen bands for ≥0.28 s smoothly carries gaze all the way to the outermost bezel (<span class="k">0.004</span> / <span class="k">0.996</span>), releasing instantly when eyes look back toward center.</li>
+    <li><strong>Squinted / half-closed lid tracking:</strong> lowered eye openness floor to <span class="k">0.045</span> (<span class="k">bh ≥ 2 px</span>, <span class="k">values ≥ 8</span>, <span class="k">contrast ≥ 0.032</span>) so navigation keeps working even with heavy or half-closed lids.</li>
+    <li><strong>Corner-strip lid tap + pre-tap stable gaze:</strong> switched <span class="k">CameraShakeDetector</span> default to the ~40-line corner-patch SAD check (<span class="k">.corner</span>) with parabolic sub-pixel refinement and left/right corner coherence; added a <span class="k">rigidBurst</span> path so silent glass touches (no audible mic thump) still trigger when both background corners shift sharply together; and added <span class="k">Session.stablePreTapGaze</span> (median gaze 80–550 ms <em>before</em> the tap) so physical lid shake never pulls Dock hits off target.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.20 · 12 Dec 2026<br>
-  v0.2–v0.19 covered voice-first control, HUD unslopping, live gaze, lid-tap touch, <span class="k">eye-tracking-v1</span>, <span class="k">new-base-v2</span>, and background posture adaptation · <b>v0.20 adds DictationTranscriber + screen-context matching, minimise/5% actions, gaze-counted 4-corner rounds, and Start/Stop JUNE</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.21 · 12 Dec 2026<br>
+  v0.2–v0.20 covered voice-first control, HUD unslopping, live gaze, <span class="k">eye-tracking-v1</span>, background posture adaptation, <span class="k">DictationTranscriber</span>, and 4-corner gaze rounds · <b>v0.21 adds the Minimal Seraph icon &amp; brand kit, Spotlight install, horizontal bias fix, 4-edge bezel reach, squinted-lid tracking, and corner-strip lid-tap touch</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

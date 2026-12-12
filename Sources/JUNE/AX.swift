@@ -401,7 +401,9 @@ enum AX {
         let cgY = (primary.frame.height - screen.frame.maxY) + p.y * screen.frame.height
         let system = AXUIElementCreateSystemWide()
 
-        let offsets: [(CGFloat, CGFloat)] = [(0, 0), (0, -16), (0, 16), (-16, 0), (16, 0)]
+        let offsets: [(CGFloat, CGFloat)] = [
+            (0, 0), (0, -16), (0, 16), (-16, 0), (16, 0), (0, -26), (0, 26)
+        ]
         for (dx, dy) in offsets {
             var hit: AXUIElement?
             let err = AXUIElementCopyElementAtPosition(system, Float(cgX + dx), Float(cgY + dy), &hit)

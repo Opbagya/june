@@ -119,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.gaze.onGaze = { [weak self] point, found, _ in
             guard let self, self.state.running else { return }
             let active = (found && GazeModelStore.exists) ? point : nil
-            self.session.lastGaze = active
+            self.session.recordGaze(active)
             if self.session.showGazeDot && GazeModelStore.exists {
                 self.session.gazeDot.move(to: active)
             } else {
@@ -127,10 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        session.gaze.onCameraShake = { [weak self] date, strength in
+        session.gaze.onCameraShake = { [weak self] date, strength, rigidBurst in
             guard let self, self.state.running, self.session.lidTapTouch else { return }
-            if self.session.tapFusion.recordCamera(at: date, strength: strength) {
-                self.handleLidTap()
+            if self.session.tapFusion.recordCamera(at: date, strength: strength, rigidBurst: rigidBurst) {
+                self.handleLidTap(at: date)
             }
         }
 
@@ -149,12 +149,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.gaze.onCameraShake = nil
         session.gaze.onPostureAdjusted = nil
         session.tapFusion.reset()
-        session.lastGaze = nil
+        session.recordGaze(nil)
         session.gazeDot.hide()
     }
 
-    private func handleLidTap() {
-        if let gaze = session.lastGaze {
+    private func handleLidTap(at tapDate: Date = Date()) {
+        if let gaze = session.stablePreTapGaze(before: tapDate) {
             if let hit = AX.touchAt(normalizedGaze: gaze) {
                 if let anchor = hit.anchor {
                     session.gaze.reinforceTarget(anchor)
@@ -164,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 session.say("Screen tap detected", style: .info, hold: 1.2)
             }
         } else {
-            session.say("Tap detected (cam + mic)", style: .info, hold: 1.2)
+            session.say("Tap detected", style: .info, hold: 1.2)
         }
     }
 
@@ -354,18 +354,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusItem()
     }
 
-    private func updateStatusItem() {
-        let name: String
-        if !state.running {
-            name = "circle.dashed"
-        } else if !session.listening {
-            name = "waveform.slash"
-        } else if session.dictating {
-            name = "text.cursor"
-        } else {
-            name = "waveform"
+    private static func menuBarSeraphImage() -> NSImage? {
+        guard let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
+              let img = NSImage(contentsOf: url) else {
+            return nil
         }
-        statusItem.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "JUNE")
+        img.size = NSSize(width: 18, height: 18)
+        img.isTemplate = true
+        return img
+    }
+
+    private func updateStatusItem() {
+        if state.running && !session.listening {
+            statusItem.button?.image = NSImage(systemSymbolName: "waveform.slash", accessibilityDescription: "JUNE")
+            statusItem.button?.alphaValue = 1.0
+        } else if state.running && session.dictating {
+            statusItem.button?.image = NSImage(systemSymbolName: "text.cursor", accessibilityDescription: "JUNE")
+            statusItem.button?.alphaValue = 1.0
+        } else if let brandIcon = Self.menuBarSeraphImage() {
+            statusItem.button?.image = brandIcon
+            statusItem.button?.alphaValue = state.running ? 1.0 : 0.62
+        } else {
+            let fallback = state.running ? "waveform" : "circle.dashed"
+            statusItem.button?.image = NSImage(systemSymbolName: fallback, accessibilityDescription: "JUNE")
+            statusItem.button?.alphaValue = 1.0
+        }
         statusItem.button?.toolTip = "JUNE"
         statusItem.menu = buildMenu()
     }

@@ -9,6 +9,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp ".build/release/JUNE" "$APP/Contents/MacOS/JUNE"
 cp "Resources/Info.plist" "$APP/Contents/Info.plist"
+[ -f "Resources/AppIcon.icns" ] && cp "Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+[ -f "Resources/MenuBarIcon.png" ] && cp "Resources/MenuBarIcon.png" "$APP/Contents/Resources/MenuBarIcon.png"
+[ -f "Resources/MenuBarIcon@2x.png" ] && cp "Resources/MenuBarIcon@2x.png" "$APP/Contents/Resources/MenuBarIcon@2x.png"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # Ad-hoc signature with a stable identifier-only designated requirement so
@@ -19,4 +22,14 @@ codesign --force --deep --sign - --identifier com.june.app -r='designated => ide
   || codesign --force --sign - "$APP" >/dev/null 2>&1 \
   || echo "warning: ad-hoc codesign failed"
 
-echo "Built $APP"
+# Install into /Applications so Spotlight & Launchpad always find JUNE.app.
+INSTALL="/Applications/JUNE.app"
+if [ -w "/Applications" ]; then
+  rm -rf "$INSTALL"
+  ditto "$APP" "$INSTALL"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL" >/dev/null 2>&1 || true
+  mdimport "$INSTALL" >/dev/null 2>&1 || true
+  echo "Built $APP and installed $INSTALL"
+else
+  echo "Built $APP"
+fi

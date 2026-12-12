@@ -79,7 +79,7 @@ final class CalibrationCanvas: NSView {
     var progress: Double = 0
     var trail: [CGPoint] = []
     var debugFrame: GazeDebugFrame?
-    var showDebugPreview = GazeDebugFrame.enabled
+    var showDebugPreview = GazeDebugFrame.defaultVisible
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -619,6 +619,8 @@ final class CalibrationController {
         window.onTogglePreview = { [weak self] in
             guard let self else { return }
             self.canvas.showDebugPreview.toggle()
+            self.tracker.captureDebugFrames = self.canvas.showDebugPreview
+            if !self.canvas.showDebugPreview { self.canvas.debugFrame = nil }
             self.canvas.needsDisplay = true
         }
     }
@@ -665,6 +667,8 @@ final class CalibrationController {
 
         canvas.frame = screen.frame
         canvas.reset()
+        canvas.showDebugPreview = GazeDebugFrame.defaultVisible
+        tracker.captureDebugFrames = canvas.showDebugPreview
         canvas.targets = test2Targets
         canvas.provisional = true
         canvas.testLabel = "Test 1 of 2"
@@ -820,8 +824,8 @@ final class CalibrationController {
         let dy = Double(gaze.y - target.y)
         let dist = hypot(dx, dy)
         let isCorner = abs(Double(target.x) - 0.5) > 0.3 && abs(Double(target.y) - 0.5) > 0.3
-        let baseRadius = isCorner ? 0.31 : 0.24
-        let radius = elapsed > 3.5 ? baseRadius + 0.07 : baseRadius
+        let baseRadius = isCorner ? 0.27 : 0.21
+        let radius = elapsed > 3.5 ? baseRadius + 0.06 : baseRadius
         guard dist <= radius else { return false }
 
         if target.x > 0.75 && gaze.x < 0.54 { return false }

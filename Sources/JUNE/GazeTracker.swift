@@ -60,10 +60,10 @@ struct GazeExtent: Codable, Equatable {
             return sorted[idx]
         }
 
-        let minX = pct(xs, 0.03)
-        let maxX = pct(xs, 0.97)
-        let minY = pct(ys, 0.03)
-        let maxY = pct(ys, 0.97)
+        let minX = pct(xs, 0.02)
+        let maxX = pct(xs, 0.98)
+        let minY = pct(ys, 0.02)
+        let maxY = pct(ys, 0.98)
         let cx = center?.0 ?? ((minX + maxX) * 0.5)
         let cy = center?.1 ?? ((minY + maxY) * 0.5)
         return GazeExtent(centerX: cx, centerY: cy,
@@ -342,8 +342,17 @@ enum GazeModelStore {
         } else {
             posture = .zero
         }
-        let bx = UserDefaults.standard.double(forKey: keyBiasX)
-        let by = UserDefaults.standard.double(forKey: keyBiasY)
+        // Clear any pre-v0.21 horizontal bias accumulated from off-center reading.
+        let cleanedKey = "june.gaze.biasCleanV21"
+        var bx = UserDefaults.standard.double(forKey: keyBiasX)
+        var by = UserDefaults.standard.double(forKey: keyBiasY)
+        if !UserDefaults.standard.bool(forKey: cleanedKey) {
+            bx = 0
+            by = 0
+            UserDefaults.standard.set(0.0, forKey: keyBiasX)
+            UserDefaults.standard.set(0.0, forKey: keyBiasY)
+            UserDefaults.standard.set(true, forKey: cleanedKey)
+        }
         return GazeModel(wx: x, wy: y, extent: extent, posture: posture, biasX: bx, biasY: by)
     }
 
@@ -379,9 +388,10 @@ enum GazeModelStore {
 
 /// Build-time diagnostic snapshot of one camera frame: the camera image plus
 /// the face, nose, eye contours, patch crop boxes, and pupil points JUNE read
-/// from it. Strictly for development (`JUNE_NO_PREVIEW=1` turns it off).
+/// from it. Off by default in user-facing builds (`JUNE_GAZE_PREVIEW=1` or `P` enables it).
 struct GazeDebugFrame {
     static let enabled = ProcessInfo.processInfo.environment["JUNE_NO_PREVIEW"] == nil
+    static let defaultVisible = ProcessInfo.processInfo.environment["JUNE_GAZE_PREVIEW"] == "1"
 
     let image: CGImage
     let size: CGSize                // pixel dimensions
@@ -403,6 +413,85 @@ struct GazeDebugFrame {
     let openness: Double
 }
 
+/// Carries gaze cleanly all the way to the outermost bezel (0.004 / 0.996) when
+/// the user looks steadily into the outer edge zone of any side, and releases
+/// immediately as soon as gaze moves back inward.
+struct EdgeReachAssist {
+    private var leftSince: Date?
+    private var rightSince: Date?
+    private var topSince: Date?
+    private var bottomSince: Date?
+    private var lastPoint: CGPoint?
+
+    let zone: CGFloat = 0.17
+    let releaseZone: CGFloat = 0.22
+    let holdDelay: TimeInterval = 0.28
+    let rampDuration: TimeInterval = 0.45
+
+    mutating func reset() {
+        leftSince = nil
+        rightSince = nil
+        topSince = nil
+        bottomSince = nil
+        lastPoint = nil
+    }
+
+    mutating func apply(_ p: CGPoint, now: Date) -> CGPoint {
+        let prev = lastPoint
+        lastPoint = p
+
+        let nx = Self.updateAxis(coord: p.x, prevCoord: prev?.x, isLowEdge: true,
+                                 since: &leftSince, now: now,
+                                 zone: zone, releaseZone: releaseZone,
+                                 holdDelay: holdDelay, rampDuration: rampDuration)
+        let nx2 = (nx == p.x)
+            ? Self.updateAxis(coord: p.x, prevCoord: prev?.x, isLowEdge: false,
+                              since: &rightSince, now: now,
+                              zone: zone, releaseZone: releaseZone,
+                              holdDelay: holdDelay, rampDuration: rampDuration)
+            : nx
+
+        let ny = Self.updateAxis(coord: p.y, prevCoord: prev?.y, isLowEdge: true,
+                                 since: &topSince, now: now,
+                                 zone: zone, releaseZone: releaseZone,
+                                 holdDelay: holdDelay, rampDuration: rampDuration)
+        let ny2 = (ny == p.y)
+            ? Self.updateAxis(coord: p.y, prevCoord: prev?.y, isLowEdge: false,
+                              since: &bottomSince, now: now,
+                              zone: zone, releaseZone: releaseZone,
+                              holdDelay: holdDelay, rampDuration: rampDuration)
+            : ny
+
+        return CGPoint(x: min(1, max(0, nx2)), y: min(1, max(0, ny2)))
+    }
+
+    private static func updateAxis(coord: CGFloat, prevCoord: CGFloat?,
+                                   isLowEdge: Bool, since: inout Date?, now: Date,
+                                   zone: CGFloat, releaseZone: CGFloat,
+                                   holdDelay: TimeInterval, rampDuration: TimeInterval) -> CGFloat {
+        let inZone = isLowEdge ? (coord < zone) : (coord > 1 - zone)
+        let pastRelease = isLowEdge ? (coord > releaseZone) : (coord < 1 - releaseZone)
+        let movedInward = prevCoord.map {
+            isLowEdge ? (coord - $0 > 0.045) : ($0 - coord > 0.045)
+        } ?? false
+
+        if pastRelease || movedInward {
+            since = nil
+            return coord
+        }
+        if inZone {
+            if since == nil { since = now }
+        }
+        guard let start = since else { return coord }
+        let held = now.timeIntervalSince(start)
+        guard held >= holdDelay else { return coord }
+        let t = min(1.0, (held - holdDelay) / rampDuration)
+        let pull = CGFloat(t * t * (3 - 2 * t)) * 0.94
+        let target: CGFloat = isLowEdge ? 0.004 : 0.996
+        return coord + (target - coord) * pull
+    }
+}
+
 // MARK: - Tracker
 
 /// Low-resolution camera frames in, a coarse screen point out. Frames are
@@ -420,17 +509,19 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     /// live counter on the canvas, so a silent failure is visible.
     var onCounters: ((Int, Int, Int) -> Void)?
     var onDebug: ((GazeDebugFrame) -> Void)?
-    var onCameraShake: ((Date, Double) -> Void)?
+    var onCameraShake: ((Date, Double, Bool) -> Void)?
     var onPostureAdjusted: ((String) -> Void)?
     /// Reports which screen corner (0=TL, 1=TR, 2=BR, 3=BL) the raw eye
     /// movement is currently pointing toward during Test 1 corner-tracing.
     var onRawCorner: ((Int?) -> Void)?
     var detectShake = false
+    var captureDebugFrames = GazeDebugFrame.defaultVisible
 
     let shakeMethod: ShakeMethod = {
-        ProcessInfo.processInfo.environment["JUNE_SHAKE_METHOD"] == "corner" ? .corner : .vision
+        ProcessInfo.processInfo.environment["JUNE_SHAKE_METHOD"] == "vision" ? .vision : .corner
     }()
     private var shakeTracker = CameraShakeDetector()
+    private var edgeAssist = EdgeReachAssist()
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
@@ -489,6 +580,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.fitted = self.model != nil
             self.smoothed = nil
             self.recent.removeAll()
+            self.edgeAssist.reset()
             self.slowPosture = nil
             self.settledPosture = self.model?.posture
             self.fixationMean = nil
@@ -505,10 +597,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                   Date().timeIntervalSince(self.lastRawAt) < 0.9 else { return }
             let dx = Double(screenTarget.x - raw.x)
             let dy = Double(screenTarget.y - raw.y)
-            guard hypot(dx, dy) <= 0.30 else { return }
+            guard hypot(dx, dy) <= 0.18 else { return }
 
-            m.biasX = min(0.18, max(-0.18, m.biasX + dx * 0.22))
-            m.biasY = min(0.18, max(-0.18, m.biasY + dy * 0.22))
+            m.biasX = min(0.08, max(-0.08, m.biasX + dx * 0.18))
+            m.biasY = min(0.08, max(-0.08, m.biasY + dy * 0.18))
             self.model = m
             GazeModelStore.saveBias(x: m.biasX, y: m.biasY)
         }
@@ -658,10 +750,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 let lRaw = max(0.03, raw.maxX - raw.centerX)
                 let rRaw = max(0.03, raw.centerX - raw.minX)
                 let smallH = min(lRaw, rRaw)
-                let leftSpan = min(lRaw, smallH * 1.30) * 0.94
-                let rightSpan = min(rRaw, smallH * 1.30) * 0.94
-                let up = max(0.020, (raw.centerY - raw.minY) * 0.94)
-                let down = max(0.020, (raw.maxY - raw.centerY) * 0.94)
+                let leftSpan = min(lRaw, smallH * 1.35) * 0.96
+                let rightSpan = min(rRaw, smallH * 1.35) * 0.96
+                let up = max(0.020, (raw.centerY - raw.minY) * 0.96)
+                let down = max(0.020, (raw.maxY - raw.centerY) * 0.96)
                 self.liveExtent = GazeExtent(
                     centerX: raw.centerX, centerY: raw.centerY,
                     minX: raw.centerX - rightSpan, maxX: raw.centerX + leftSpan,
@@ -783,9 +875,12 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         // Shake detection runs at full camera fps (30 fps) before the 18 fps
         // face-landmark throttle so short 20-30 ms lid taps aren't missed.
         if detectShake || onCameraShake != nil,
-           let shift = shakeTracker.feed(pixel: pixel, method: shakeMethod, now: now) {
-            if debug { NSLog("JUNE cam-shake (%.2f px, %@)", shift, shakeMethod.rawValue) }
-            DispatchQueue.main.async { self.onCameraShake?(now, shift) }
+           let shake = shakeTracker.feed(pixel: pixel, method: shakeMethod, now: now) {
+            if debug {
+                NSLog("JUNE cam-shake (%.2f px, %@, rigid=%d)",
+                      shake.shift, shakeMethod.rawValue, shake.rigidBurst ? 1 : 0)
+            }
+            DispatchQueue.main.async { self.onCameraShake?(now, shake.shift, shake.rigidBurst) }
         }
 
         guard now.timeIntervalSince(lastProcessed) >= 1.0 / 18.0 else { return }
@@ -811,7 +906,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         if extracted != nil { seenWindow += 1 }
         emitCounters()
 
-        if GazeDebugFrame.enabled, onDebug != nil,
+        if GazeDebugFrame.enabled, captureDebugFrames, onDebug != nil,
            let snapshot = Self.debugSnapshot(face: faces.first, pixel: pixel, extracted: extracted) {
             DispatchQueue.main.async { self.onDebug?(snapshot) }
         }
@@ -878,7 +973,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         lastRawAt = now
         adaptBackgroundBias(raw: raw, now: now)
 
-        let point = smooth(raw)
+        var point = smooth(raw)
+        if fitted && !collecting {
+            point = edgeAssist.apply(point, now: now)
+        }
 
         if debug, frames % 30 == 0 {
             let f = features.prefix(10).map { String(format: "%.2f", $0) }
@@ -981,9 +1079,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         // HUD glance anchor: if JUNE's top bar is visible and user looks near it,
         // gently pull vertical bias so the top bar stays reachable.
         if now < hudVisibleUntil,
-           raw.x >= 0.28, raw.x <= 0.72, raw.y <= 0.22 {
-            m.biasX = min(0.16, max(-0.16, m.biasX + (0.50 - Double(raw.x)) * 0.04))
-            m.biasY = min(0.16, max(-0.16, m.biasY + (0.04 - Double(raw.y)) * 0.05))
+           raw.x >= 0.30, raw.x <= 0.70, raw.y <= 0.20 {
+            m.biasX = min(0.06, max(-0.06, m.biasX + (0.50 - Double(raw.x)) * 0.03))
+            m.biasY = min(0.08, max(-0.08, m.biasY + (0.04 - Double(raw.y)) * 0.04))
             model = m
             if now.timeIntervalSince(lastBiasSaveAt) >= 4.0 {
                 lastBiasSaveAt = now
@@ -992,9 +1090,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             return
         }
 
-        // Automatic background fixation-center recenter (Idea 1): over steady
-        // central browsing, pull residual drift toward (0.50, 0.48).
-        guard raw.x >= 0.16, raw.x <= 0.84, raw.y >= 0.16, raw.y <= 0.84 else { return }
+        // Only adjust vertical posture/lid drift during central steady fixations;
+        // never pull horizontal biasX toward center while reading on the left or right.
+        guard raw.x >= 0.20, raw.x <= 0.80, raw.y >= 0.18, raw.y <= 0.82 else { return }
         let boost = now < postureBoostUntil
         let emaAlpha = boost ? 0.035 : 0.008
         if let fm = fixationMean {
@@ -1006,9 +1104,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         fixationTicks += 1
         guard fixationTicks % 20 == 0, let fm = fixationMean else { return }
 
-        let step = boost ? 0.12 : 0.04
-        m.biasX = min(0.16, max(-0.16, m.biasX + (0.50 - Double(fm.x)) * step))
-        m.biasY = min(0.16, max(-0.16, m.biasY + (0.48 - Double(fm.y)) * step))
+        let step = boost ? 0.10 : 0.03
+        m.biasY = min(0.08, max(-0.08, m.biasY + (0.48 - Double(fm.y)) * step))
         model = m
         if now.timeIntervalSince(lastBiasSaveAt) >= 4.0 {
             lastBiasSaveAt = now
@@ -1161,9 +1258,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let my = (ly + ry) / 2
         let openness = (left.open + right.open) / 2
 
-        // A blink has no gaze in it, but looking down at the bottom corners
-        // naturally lowers the upper lid, so allow down to 0.08 openness.
-        guard openness > 0.08, openness < 0.95 else { return nil }
+        // A full blink has no gaze in it, but squinted or half-closed lids (and
+        // looking down at the Dock) lower openness to ~0.05, so keep tracking down to 0.045.
+        guard openness > 0.045, openness < 0.95 else { return nil }
 
         guard let leftPatch = patch(leftPoints, frame: frame),
               let rightPatch = patch(rightPoints, frame: frame) else { return nil }
@@ -1247,12 +1344,12 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         guard let box = bounds(points) else { return nil }
         let width = box.width * 1.18
         let height = box.height * 1.35
-        guard width >= 5, height >= 3 else { return nil }
+        guard width >= 5, height >= 2 else { return nil }
         return CGRect(x: box.midX - width / 2, y: box.midY - height / 2,
                       width: width, height: height)
     }
 
-    /// A 12×6 greyscale picture of one eye, contrast-normalised.
+    /// A 6×4 greyscale picture of one eye, contrast-normalised.
     ///
     /// This is the part the centroid threw away. The pupil's dark disc lands
     /// in a different cell as the eye moves, the lid changes the upper rows,
@@ -1264,7 +1361,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         // included; a little taller, so the lid is.
         let width = box.width * 1.18
         let height = box.height * 1.35
-        guard width >= 5, height >= 3 else { return nil }
+        guard width >= 5, height >= 2 else { return nil }
 
         let minX = box.midX - width / 2
         let maxY = box.midY + height / 2
@@ -1291,7 +1388,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
         let sd = sqrt(variance / Double(values.count))
         // Flat grey: closed eye, washed out, or a landmark box in the dark.
-        guard sd >= 0.02 else { return nil }
+        guard sd >= 0.014 else { return nil }
 
         return values.map { ($0 - mean) / sd }
     }
@@ -1312,7 +1409,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         guard points.count >= 4 else { return nil }
         var rect = CGRect(origin: points[0], size: .zero)
         for p in points.dropFirst() { rect = rect.union(CGRect(origin: p, size: .zero)) }
-        guard rect.width >= 6, rect.height >= 3 else { return nil }
+        guard rect.width >= 6, rect.height >= 2 else { return nil }
         return rect
     }
 
@@ -1351,16 +1448,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
         let bw = maxX - minX
         let bh = maxY - minY
-        guard bw >= 6, bh >= 3 else { return nil }
+        guard bw >= 6, bh >= 2 else { return nil }
         let openness = bh / bw
 
-        // Inner horizontal band excludes the corners while keeping nearly the
-        // full vertical & horizontal travel so bottom-corner gaze isn't clipped.
-        let x0 = max(0, Int(minX + bw * 0.12))
-        let x1 = min(frame.width - 1, Int(maxX - bw * 0.12))
-        let y0 = max(0, Int(minY + bh * 0.04))
-        let y1 = min(frame.height - 1, Int(maxY - bh * 0.04))
-        guard x1 > x0 + 2, y1 > y0 + 1 else { return nil }
+        // Narrow 5% horizontal trim keeps extreme left/right gaze inside the eye
+        // corners while 2% vertical trim tracks squinted/half-closed lids.
+        let x0 = max(0, Int(minX + bw * 0.05))
+        let x1 = min(frame.width - 1, Int(maxX - bw * 0.05))
+        let y0 = max(0, Int(minY + bh * 0.02))
+        let y1 = min(frame.height - 1, Int(maxY - bh * 0.02))
+        guard x1 > x0 + 2, y1 >= y0 + 1 else { return nil }
 
         var values: [Double] = []
         var px: [Int] = []
@@ -1378,16 +1475,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 py.append(yv)
             }
         }
-        guard values.count >= 16 else { return nil }
+        guard values.count >= 8 else { return nil }
 
         let sorted = values.sorted()
-        let k = max(3, Int(Double(sorted.count) * 0.10))
+        let k = max(2, Int(Double(sorted.count) * 0.10))
         let low = sorted.prefix(k).reduce(0, +) / Double(k)
         let rest = sorted.dropFirst(k)
         let high = rest.reduce(0, +) / Double(max(1, rest.count))
 
         // Washed out, closed, or no dark blob: no usable pupil.
-        guard high - low >= 0.05 else { return nil }
+        guard high - low >= 0.032 else { return nil }
 
         let cut = low + (high - low) * 0.28
         var sx = 0.0
@@ -1431,32 +1528,37 @@ final class CameraShakeDetector {
         if let raw = ProcessInfo.processInfo.environment["JUNE_SHAKE_THRESHOLD"], let v = Double(raw) {
             return v
         }
-        return 0.45
+        return 0.38
     }()
 
-    func feed(pixel: CVPixelBuffer, method: GazeTracker.ShakeMethod, now: Date) -> Double? {
+    func feed(pixel: CVPixelBuffer,
+              method: GazeTracker.ShakeMethod,
+              now: Date) -> (shift: Double, rigidBurst: Bool)? {
         let fullW = CVPixelBufferGetWidth(pixel)
         let fullH = CVPixelBufferGetHeight(pixel)
         guard fullW >= 160, fullH >= 120 else { return nil }
 
-        let shift: Double?
+        let measured: (shift: Double, rigid: Bool)?
         switch method {
         case .vision:
-            shift = measureVision(pixel: pixel, fullW: fullW, fullH: fullH)
+            measured = measureVision(pixel: pixel, fullW: fullW, fullH: fullH).map { ($0, false) }
         case .corner:
-            shift = measureCorner(pixel: pixel, fullW: fullW, fullH: fullH)
+            measured = measureCorner(pixel: pixel, fullW: fullW, fullH: fullH)
         }
 
-        guard let shift, shift.isFinite else { return nil }
-        let spike = shift - baseline
-        baseline = min(1.2, baseline * 0.85 + shift * 0.15)
+        guard let measured, measured.shift.isFinite else { return nil }
+        let shift = measured.shift
+        let prevBaseline = baseline
+        let spike = shift - prevBaseline
+        baseline = min(1.2, prevBaseline * 0.85 + shift * 0.15)
 
-        guard shift >= threshold, spike >= 0.30,
+        guard shift >= threshold, spike >= 0.25,
               now.timeIntervalSince(lastTrigger) >= 0.25 else {
             return nil
         }
         lastTrigger = now
-        return shift
+        let rigidBurst = method == .corner && measured.rigid && prevBaseline < 0.32 && shift >= 0.85 && spike >= 0.60
+        return (shift, rigidBurst)
     }
 
     private func measureVision(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> Double? {
@@ -1506,9 +1608,10 @@ final class CameraShakeDetector {
     }
 
     /// ~40-line corner-patch shift check: samples two 28×28 greyscale background
-    /// patches in the top-left and top-right corners (outside the face) and finds
-    /// the integer pixel offset in [-4..4] minimizing SAD against the prior frame.
-    private func measureCorner(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> Double? {
+    /// patches in the top-left and top-right corners (outside the face), finds
+    /// the SAD minimum in [-4..4] with parabolic sub-pixel refinement, and
+    /// checks whether both corners shifted coherently (rigid lid shake).
+    private func measureCorner(pixel: CVPixelBuffer, fullW: Int, fullH: Int) -> (shift: Double, rigid: Bool)? {
         let size = 28
         let padX = max(8, Int(Double(fullW) * 0.04))
         let padY = max(8, Int(Double(fullH) * 0.06))
@@ -1539,10 +1642,18 @@ final class CameraShakeDetector {
         defer { prevCornerL = curL; prevCornerR = curR }
         guard let pL = prevCornerL, let pR = prevCornerR else { return nil }
 
-        func bestShift(prev: [UInt8], cur: [UInt8]) -> (dx: Int, dy: Int) {
+        return Self.measureCornerShift(prevL: pL, prevR: pR, curL: curL, curR: curR, size: size)
+    }
+
+    static func measureCornerShift(prevL: [UInt8], prevR: [UInt8],
+                                   curL: [UInt8], curR: [UInt8],
+                                   size: Int = 28) -> (shift: Double, rigid: Bool) {
+        func bestShift(prev: [UInt8], cur: [UInt8]) -> (dx: Double, dy: Double) {
+            let margin = 4
+            let span = margin * 2 + 1
+            var grid = [Int](repeating: 0, count: span * span)
             var best = Int.max
             var bestDx = 0, bestDy = 0
-            let margin = 4
             for dy in -margin...margin {
                 for dx in -margin...margin {
                     var sad = 0
@@ -1551,14 +1662,33 @@ final class CameraShakeDetector {
                             sad += abs(Int(prev[(r + dy) * size + (c + dx)]) - Int(cur[r * size + c]))
                         }
                     }
+                    grid[(dy + margin) * span + (dx + margin)] = sad
                     if sad < best { best = sad; bestDx = dx; bestDy = dy }
                 }
             }
-            return (bestDx, bestDy)
+            func refine(_ idx: Int, at fixedOther: Int, horizontal: Bool) -> Double {
+                guard idx > -margin, idx < margin else { return Double(idx) }
+                let s0 = horizontal
+                    ? grid[(fixedOther + margin) * span + (idx - 1 + margin)]
+                    : grid[(idx - 1 + margin) * span + (fixedOther + margin)]
+                let s1 = best
+                let s2 = horizontal
+                    ? grid[(fixedOther + margin) * span + (idx + 1 + margin)]
+                    : grid[(idx + 1 + margin) * span + (fixedOther + margin)]
+                let denom = s0 - 2 * s1 + s2
+                guard denom > 0 else { return Double(idx) }
+                let delta = min(0.5, max(-0.5, 0.5 * Double(s0 - s2) / Double(denom)))
+                return Double(idx) + delta
+            }
+            return (refine(bestDx, at: bestDy, horizontal: true),
+                    refine(bestDy, at: bestDx, horizontal: false))
         }
 
-        let sL = bestShift(prev: pL, cur: curL)
-        let sR = bestShift(prev: pR, cur: curR)
-        return hypot(Double(sL.dx + sR.dx) * 0.5, Double(sL.dy + sR.dy) * 0.5)
+        let sL = bestShift(prev: prevL, cur: curL)
+        let sR = bestShift(prev: prevR, cur: curR)
+        let sameSign = (sL.dx * sR.dx >= -0.05) && (sL.dy * sR.dy >= -0.05)
+        let rigid = sameSign && hypot(sL.dx - sR.dx, sL.dy - sR.dy) <= 1.2
+        let avg = hypot((sL.dx + sR.dx) * 0.5, (sL.dy + sR.dy) * 0.5)
+        return (avg, rigid)
     }
 }

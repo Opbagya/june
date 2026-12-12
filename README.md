@@ -16,7 +16,7 @@ Requires macOS 14 or newer and the Xcode command line tools.
 git clone https://github.com/Opbagya/june.git
 cd june
 ./scripts/build.sh
-open build/JUNE.app
+open /Applications/JUNE.app
 ```
 
 A setup window opens. Turn on the permissions you want:
@@ -88,9 +88,9 @@ The eye-tracking setup is a full-screen white canvas with **two tests**
 1. **Test 1 of 2 — 4-corner screen rounds (5×)** — press Enter after reading, hold steady for Center lock, then look along all 4 corners of your MacBook screen (Top-Left → Top-Right → Bottom-Right → Bottom-Left). Each round (`0/5 → 5/5`) only counts once your eyes actually visit all 4 corners.
 2. **Test 2 of 2 — 20 gaze-verified targets** — press Enter when ready, then look at 9 outer/center targets followed by 11 targets across all 4 quarters of the screen. Each circle turns pine green once your gaze reaches it.
 
-Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). It also listens for a light **lid/screen tap** by fusing a micro-shake in the camera (`VNTranslationalImageRegistrationRequest` by default, or `JUNE_SHAKE_METHOD=corner` for the 40-line corner-patch check) with a chassis thump in the microphone, pressing whatever Dock icon, button, or tab you are looking at.
+Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). It also listens for a light **lid/screen tap** using the 40-line corner-patch micro-shake check directly on the camera buffer (sub-pixel corner-strip shift by default, or `JUNE_SHAKE_METHOD=vision` for `VNTranslationalImageRegistrationRequest`) fused with a mic chassis thump (or crisp silent rigid corner burst) and pre-tap stable gaze, pressing whatever Dock icon, button, or tab you are looking at.
 
-The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused.
+The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head, with sustained bezel edge-reach assist when holding gaze near any of the 4 sides and tracking down to 0.045 eye openness for squinted lids). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused. Total persisted calibration state is ~1.5 KB in local `UserDefaults`.
 
 Camera frames are read in place at 1080p (when supported, ~18 fps) and dropped.
 Nothing is copied out, encoded, written or sent. `JUNE_GAZE_PRESET=720` or
