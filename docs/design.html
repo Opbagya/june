@@ -150,7 +150,7 @@
 <main>
 
 <header>
-  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.19 <span class="sep">/</span> 12 Dec 2026</p>
+  <p class="eyebrow">Feasibility &amp; design brief <span class="sep">/</span> v0.20 <span class="sep">/</span> 12 Dec 2026</p>
   <h1>Hands off the Mac. <em>Entirely.</em></h1>
   <p class="lede">A local macOS app that listens, understands a closed command set, and acts in under 300 ms — no cloud, no large models, no camera preview. Your eyes are the fine pointer when they are visible. Your voice does everything else when they are not.</p>
   <div class="meta">
@@ -1452,11 +1452,20 @@
     <li><strong>2 · Implicit UI anchors from voice &amp; touch:</strong> whenever JUNE presses or selects a tab, menu, or Dock icon via Accessibility (<span class="k">AX.normalizedCenter</span>), <span class="k">reinforceTarget</span> nudges the saved <span class="k">(biasX, biasY)</span> locally toward that real UI element.</li>
     <li><strong>3 · Slow lid/posture baseline detection:</strong> calibration saves your neutral <span class="k">GazePosture</span> (<span class="k">pitch, faceX, faceY, faceWidth</span>). A slow 2.5 s EMA tracks lid tilts or laptop moves (without re-introducing fast head tracking); when a shift settles for 1.2 s, JUNE applies vertical angle compensation, boosts auto-centering for 10 s, and notifies quietly in the HUD.</li>
   </ul>
+  <h3>15.25 · Screen-context voice control, DictationTranscriber, 4-corner gaze counting &amp; Stop JUNE</h3>
+  <p><strong>Cancelled (v0.20):</strong> using <span class="k">SpeechTranscriber</span> instead of <span class="k">DictationTranscriber</span> (the short-form dictation model that powers macOS Dictation itself), timing Test 1's 5 rounds by wall clock instead of actual eye corner visits, rolling eyes outside the MacBook screen in Test 1 (which skewed the corners), and leaving no <em>Stop JUNE</em> toggle to shut down sensors for battery saving.</p>
+  <p><strong>Now:</strong></p>
+  <ul style="color:#b9c6d9;font-size:15px;line-height:1.8;padding-left:20px">
+    <li><strong><span class="k">DictationTranscriber(.progressiveShortDictation)</span> + live screen context:</strong> switches STT to Apple's short-form dictation model, refreshes <span class="k">AnalysisContext</span> whenever you switch apps with live window/tab titles, scans Chrome/Brave PWAs (like Google Keep), and gives on-screen running apps a <span class="k">+180</span> match boost plus token-level phonetic fuzzy matching (so <em>"bro browser"</em> resolves straight to <em>Brave Browser</em>).</li>
+    <li><strong>Minimise &amp; instant brightness/volume:</strong> adds <span class="k">.minimize</span> (<em>"minimise Brave Browser"</em>, <em>"minimize Gemini"</em>, <em>"minimise this window"</em>) and 5% step shortcuts for <em>"reduce the brightness"</em> / <em>"increase the volume"</em> / <em>"brightness down"</em>.</li>
+    <li><strong>Gaze-counted 4-corner rounds in Test 1:</strong> replaces the timer-based 1/5→5/5 dial with real raw quadrant tracking (<span class="k">onRawCorner</span>). Each of the 4 screen-bezel corners turns green as your eyes visit it, and the counter advances (<span class="k">0/5 → 5/5</span>) only after all 4 corners are hit, scaling Test 1 directly to screen corners (<span class="k">0.94×</span>).</li>
+    <li><strong>Start / Stop JUNE button:</strong> while running, <em>Start JUNE</em> becomes <em>Stop JUNE</em> (and adds <em>Stop JUNE</em> in the menu bar), turning off microphone and camera completely when stepping away.</li>
+  </ul>
 </section>
 
 <footer>
-  <b>JUNE</b> — feasibility &amp; design brief v0.19 · 12 Dec 2026<br>
-  v0.2–v0.18 covered voice-first control, HUD unslopping, SpeechAnalyzer, live gaze, lid-tap touch, <span class="k">eye-tracking-v1</span>, and <span class="k">new-base-v2</span> · <b>v0.19 adds automatic background re-calibration across lid tilts and MacBook moves (fixation/HUD recenter + implicit UI anchors + slow posture baseline)</b><br>
+  <b>JUNE</b> — feasibility &amp; design brief v0.20 · 12 Dec 2026<br>
+  v0.2–v0.19 covered voice-first control, HUD unslopping, live gaze, lid-tap touch, <span class="k">eye-tracking-v1</span>, <span class="k">new-base-v2</span>, and background posture adaptation · <b>v0.20 adds DictationTranscriber + screen-context matching, minimise/5% actions, gaze-counted 4-corner rounds, and Start/Stop JUNE</b><br>
   Diagrams follow the <b>baoyu-diagram</b> visual system (dark slate, mono, semantic colour by role).<br>
   All figures are inline SVG: this file is fully self-contained and works offline.
 </footer>

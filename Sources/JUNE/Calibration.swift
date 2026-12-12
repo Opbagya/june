@@ -57,6 +57,8 @@ final class CalibrationCanvas: NSView {
 
     var showRollCounter = false
     var rollProgress: Double = 0
+    var rollRoundsDone = 0
+    var rollVisitedCorners: Set<Int> = []
     var showTargets = false
     var targets: [CalibrationPath.Target] = CalibrationPath.targets
     var activeIndex: Int?
@@ -85,6 +87,8 @@ final class CalibrationCanvas: NSView {
     func reset() {
         showRollCounter = false
         rollProgress = 0
+        rollRoundsDone = 0
+        rollVisitedCorners = []
         showTargets = false
         targets = CalibrationPath.targets
         activeIndex = nil
@@ -131,38 +135,73 @@ final class CalibrationCanvas: NSView {
         CGPoint(x: p.x * bounds.width, y: p.y * bounds.height)
     }
 
-    /// Gentle center dial during Test 1 (5 free eye revolutions — nothing on
-    /// the screen edges to chase, just visual loop progress at the center).
+    /// Test 1 visual: outer bezel rectangle connecting the 4 screen corners
+    /// (which turn green as your eyes visit them) plus the center round counter
+    /// (`0/5` → `5/5`) driven by actual completed 4-corner rounds, not a timer.
     private func drawCenterRollDial() {
         guard showRollCounter else { return }
-        let c = place(CGPoint(x: 0.5, y: 0.5))
-        let r: CGFloat = 34
         let accent = NSColor(calibratedRed: 0.18, green: 0.37, blue: 0.31, alpha: 1)
 
+        // Outer screen-bezel track along the 4 corners.
+        let m: CGFloat = 0.025
+        let corners = [
+            CGPoint(x: m, y: m),
+            CGPoint(x: 1 - m, y: m),
+            CGPoint(x: 1 - m, y: 1 - m),
+            CGPoint(x: m, y: 1 - m)
+        ]
+        let tl = place(corners[0])
+        let br = place(corners[2])
+        let bezel = NSBezierPath(rect: NSRect(x: tl.x, y: tl.y,
+                                              width: br.x - tl.x, height: br.y - tl.y))
+        bezel.lineWidth = 1.2
+        NSColor(calibratedWhite: 0.88, alpha: 1).setStroke()
+        bezel.stroke()
+
+        for (idx, pt) in corners.enumerated() {
+            let p = place(pt)
+            let visited = rollVisitedCorners.contains(idx)
+            let r: CGFloat = visited ? 14 : 11
+            let ring = NSBezierPath(ovalIn: NSRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+            ring.lineWidth = visited ? 2.0 : 1.2
+            (visited ? accent : NSColor(calibratedWhite: 0.72, alpha: 1)).setStroke()
+            if visited {
+                accent.withAlphaComponent(0.20).setFill()
+                ring.fill()
+            }
+            ring.stroke()
+            (visited ? accent : NSColor(calibratedWhite: 0.72, alpha: 1)).setFill()
+            NSBezierPath(ovalIn: NSRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7)).fill()
+        }
+
+        // Center round counter (0/5 .. 5/5).
+        let c = place(CGPoint(x: 0.5, y: 0.5))
+        let r: CGFloat = 34
         let track = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
         track.lineWidth = 1.5
         NSColor(calibratedWhite: 0.88, alpha: 1).setStroke()
         track.stroke()
 
-        let loopPos = (rollProgress * 5.0).truncatingRemainder(dividingBy: 1.0)
-        let arc = NSBezierPath()
-        arc.lineWidth = 2.5
-        arc.lineCapStyle = .round
-        let startDeg: CGFloat = -90
-        let endDeg = startDeg + CGFloat(loopPos) * 360
-        arc.appendArc(withCenter: c, radius: r, startAngle: startDeg, endAngle: endDeg, clockwise: false)
-        accent.withAlphaComponent(0.75).setStroke()
-        arc.stroke()
+        let frac = min(1.0, (Double(rollRoundsDone) + Double(rollVisitedCorners.count) * 0.25) / 5.0)
+        if frac > 0.01 {
+            let arc = NSBezierPath()
+            arc.lineWidth = 2.6
+            arc.lineCapStyle = .round
+            let startDeg: CGFloat = -90
+            let endDeg = startDeg + CGFloat(frac) * 360
+            arc.appendArc(withCenter: c, radius: r, startAngle: startDeg, endAngle: endDeg, clockwise: false)
+            accent.withAlphaComponent(0.85).setStroke()
+            arc.stroke()
+        }
 
-        let completedLoops = min(5, Int(rollProgress * 5.0) + 1)
         let pStyle = NSMutableParagraphStyle()
         pStyle.alignment = .center
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor(calibratedWhite: 0.35, alpha: 1),
+            .foregroundColor: NSColor(calibratedWhite: 0.30, alpha: 1),
             .paragraphStyle: pStyle
         ]
-        ("\(completedLoops)/5" as NSString).draw(in: NSRect(x: c.x - r, y: c.y - 8, width: r * 2, height: 18),
+        ("\(rollRoundsDone)/5" as NSString).draw(in: NSRect(x: c.x - r, y: c.y - 8, width: r * 2, height: 18),
                                                  withAttributes: attrs)
     }
 
@@ -542,11 +581,14 @@ final class CalibrationController {
     private var lastTickAt = Date()
 
     private let centerDuration: TimeInterval = 1.2
-    private let rollDuration: TimeInterval = 15.0
+    private let requiredCornerRounds = 5
     private let reachHoldRequired: TimeInterval = 0.45
 
     private var test2Targets: [CalibrationPath.Target] = []
     private var centerLocked = false
+    private var cornerRoundsDone = 0
+    private var visitedCorners: Set<Int> = []
+    private var roundStartedAt = Date()
     private var reachHold: TimeInterval = 0
     private var confirmingCircle = false
 
@@ -610,6 +652,9 @@ final class CalibrationController {
         stageStartedAt = Date()
         lastTickAt = Date()
         centerLocked = false
+        cornerRoundsDone = 0
+        visitedCorners = []
+        roundStartedAt = Date()
         reachHold = 0
         confirmingCircle = false
         finished = false
@@ -624,8 +669,8 @@ final class CalibrationController {
         canvas.provisional = true
         canvas.testLabel = "Test 1 of 2"
         canvas.guide = CalibrationPath.center.point
-        canvas.message = "Roll your eyes in 5 slow circles"
-        canvas.submessage = "Keep your head still, facing the camera. Roll your eyes deeply to all sides \u{2014} even outside the screen (measures your eyes\u{2019} outmost range)."
+        canvas.message = "Trace all 4 corners of your screen \u{00B7} 5 times"
+        canvas.submessage = "Keep your head still, facing the camera. Look along all 4 corners of the MacBook screen (Top-Left \u{2192} Top-Right \u{2192} Bottom-Right \u{2192} Bottom-Left). A round only counts when your eyes visit all 4 corners."
         canvas.actionHint = "Look at the Center dot and press Enter to start"
 
         window.setFrame(screen.frame, display: true)
@@ -657,6 +702,27 @@ final class CalibrationController {
             guard let self else { return }
             self.canvas.debugFrame = snapshot
             self.canvas.needsDisplay = true
+        }
+
+        tracker.onRawCorner = { [weak self] corner in
+            guard let self, !self.finished, case .freeEyeRoll = self.stage,
+                  let corner else { return }
+            if !self.visitedCorners.contains(corner) {
+                self.visitedCorners.insert(corner)
+                self.canvas.rollVisitedCorners = self.visitedCorners
+                if self.visitedCorners.count == 4 {
+                    self.cornerRoundsDone += 1
+                    self.canvas.rollRoundsDone = self.cornerRoundsDone
+                    self.visitedCorners.removeAll()
+                    self.canvas.rollVisitedCorners = []
+                    self.roundStartedAt = Date()
+                    self.canvas.progress = 0.04 + 0.36 * (Double(self.cornerRoundsDone) / Double(self.requiredCornerRounds))
+                    if self.cornerRoundsDone >= self.requiredCornerRounds {
+                        self.finishTest1()
+                    }
+                }
+                self.canvas.needsDisplay = true
+            }
         }
 
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
@@ -696,30 +762,25 @@ final class CalibrationController {
                 canvas.guide = nil
                 canvas.actionHint = nil
                 canvas.showRollCounter = true
-                canvas.rollProgress = 0
+                canvas.rollRoundsDone = 0
+                canvas.rollVisitedCorners = []
+                cornerRoundsDone = 0
+                visitedCorners = []
+                roundStartedAt = now
                 stage = .freeEyeRoll
                 stageStartedAt = now
                 canvas.testLabel = "Test 1 of 2"
-                canvas.message = "Roll your eyes slowly in a full circle \u{00B7} 5 times"
-                canvas.submessage = "Keep your head still \u{00B7} look deeply to every corner & beyond the screen (measures your eyes\u{2019} outmost range)"
+                canvas.message = "Look at all 4 corners of the screen \u{00B7} 5 rounds"
+                canvas.submessage = "Keep your head still. Visit Top-Left, Top-Right, Bottom-Right, and Bottom-Left along the screen edges \u{2014} each full round counts once."
                 tracker.setRollingEnvelope(true)
             }
 
         case .freeEyeRoll:
-            let p = min(1, elapsed / rollDuration)
-            canvas.rollProgress = p
-            canvas.progress = 0.04 + 0.36 * p
-            if p >= 1.0 {
-                tracker.setRollingEnvelope(false)
-                canvas.showRollCounter = false
-                canvas.trail.removeAll()
-                stage = .waitingEnterTest2
-                stageStartedAt = now
-                canvas.testLabel = "Done (5/5) \u{00B7} Test 2 of 2"
-                canvas.guide = nil
-                canvas.message = "Test 1 done \u{00B7} Ready to try the targets"
-                canvas.submessage = "Next, 20 circles will appear around the edges and across the screen. Just look at each circle with your eyes until it turns green."
-                canvas.actionHint = "Press Enter to start Test 2"
+            let roundElapsed = now.timeIntervalSince(roundStartedAt)
+            if roundElapsed > 10.0 {
+                canvas.note = "Look at all 4 corners (\(visitedCorners.count)/4) \u{2014} or press Space to count round"
+            } else {
+                canvas.note = "Round \(min(requiredCornerRounds, cornerRoundsDone + 1)) of \(requiredCornerRounds) \u{00B7} \(visitedCorners.count)/4 corners hit"
             }
 
         case .waitingEnterTest2:
@@ -817,6 +878,17 @@ final class CalibrationController {
             canvas.actionHint = nil
             canvas.note = nil
 
+        case .freeEyeRoll:
+            cornerRoundsDone += 1
+            canvas.rollRoundsDone = cornerRoundsDone
+            visitedCorners.removeAll()
+            canvas.rollVisitedCorners = []
+            roundStartedAt = Date()
+            canvas.progress = 0.04 + 0.36 * (Double(cornerRoundsDone) / Double(requiredCornerRounds))
+            if cornerRoundsDone >= requiredCornerRounds {
+                finishTest1()
+            }
+
         case .waitingEnterTest2:
             canvas.trail.removeAll()
             canvas.showTargets = true
@@ -829,6 +901,22 @@ final class CalibrationController {
         default:
             break
         }
+    }
+
+    private func finishTest1() {
+        tracker.setRollingEnvelope(false)
+        canvas.showRollCounter = false
+        canvas.rollVisitedCorners = []
+        canvas.trail.removeAll()
+        canvas.note = nil
+        stage = .waitingEnterTest2
+        stageStartedAt = Date()
+        canvas.testLabel = "Done (5/5) \u{00B7} Test 2 of 2"
+        canvas.guide = nil
+        canvas.message = "Test 1 done \u{00B7} Ready to try the targets"
+        canvas.submessage = "Next, 20 circles will appear around the edges and across the screen. Just look at each circle with your eyes until it turns green."
+        canvas.actionHint = "Press Enter to start Test 2"
+        canvas.needsDisplay = true
     }
 
     private func enterTargetStep(_ idx: Int) {
@@ -861,6 +949,7 @@ final class CalibrationController {
         tracker.onFit = nil
         tracker.onCounters = nil
         tracker.onDebug = nil
+        tracker.onRawCorner = nil
 
         let percent = Int((result.rms * 100).rounded())
 
@@ -910,6 +999,7 @@ final class CalibrationController {
         tracker.stop()
         tracker.onGaze = nil
         tracker.onDebug = nil
+        tracker.onRawCorner = nil
         canvas.debugFrame = nil
         window.orderOut(nil)
         onCancel?()

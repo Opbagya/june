@@ -18,6 +18,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.listening = false
         buildStatusItem()
         wireSpeech()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.state.running, self.session.listening else { return }
+            self.session.speech.refreshContext(self.session.actions.installedNames())
+        }
         showSetup()
     }
 
@@ -44,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onboarding = OnboardingWindowController(
                 state: state,
                 onStart: { [weak self] in self?.startJUNE() },
+                onStop: { [weak self] in self?.stopJUNE() },
                 onCalibrate: { [weak self] in self?.runCalibration() }
             )
         }
@@ -83,6 +92,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             session.say("JUNE is running \u{2014} enable Accessibility for clicking",
                         style: .info, hold: 3.2)
         }
+        updateStatusItem()
+    }
+
+    private func stopJUNE() {
+        state.running = false
+        session.listening = false
+        session.dictating = false
+        session.speech.stop()
+        stopGaze()
+        session.hud.hide()
+        session.say("JUNE stopped \u{00B7} sensors off", style: .info, hold: 1.8)
         updateStatusItem()
     }
 
@@ -403,6 +423,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             undo.target = self
             undo.isEnabled = !session.journal.isEmpty
             menu.addItem(undo)
+
+            let stopItem = NSMenuItem(title: "Stop JUNE (Save Battery)",
+                                      action: #selector(stopJUNEFromMenu), keyEquivalent: "")
+            stopItem.target = self
+            menu.addItem(stopItem)
         }
 
         menu.addItem(.separator())
@@ -435,6 +460,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showSetupFromMenu() {
         showSetup()
+    }
+
+    @objc private func stopJUNEFromMenu() {
+        stopJUNE()
     }
 
     @objc private func toggleListening() {

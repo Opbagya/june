@@ -3,6 +3,7 @@ import Foundation
 enum Intent {
     case openApp(String)
     case quitApp(String)
+    case minimize(String?)
     case closeWindow
     case closeTab(String?)
     case closeAppOrTab(String)
@@ -29,8 +30,9 @@ enum Grammar {
 
     static let verbs: Set<String> = [
         "open", "launch", "start", "go", "quit", "close", "end", "click", "show", "hide",
+        "minimise", "minimize",
         "brighter", "darker", "dim", "louder", "quieter", "softer", "mute", "unmute",
-        "increase", "raise", "decrease", "lower",
+        "increase", "raise", "boost", "reduce", "decrease", "lower",
         "new", "next", "previous", "switch", "type", "dictate",
         "stop", "undo", "lock", "recenter", "recentre", "volume", "brightness", "turn", "more", "less"
     ]
@@ -154,6 +156,14 @@ enum Grammar {
             guard !target.isEmpty else { return nil }
             return .quitApp(target)
 
+        case "minimise", "minimize", "hide":
+            let raw = rest(1)
+            let target = cleanTarget(raw)
+            if target.isEmpty || target == "window" || target == "this" || target == "this window" {
+                return .minimize(nil)
+            }
+            return .minimize(target)
+
         case "close":
             let target = rest(1)
             if target.isEmpty || target == "window" || target == "this window"
@@ -190,8 +200,10 @@ enum Grammar {
             return nil
 
         case "brightness":
-            if s.contains("up") { return .brightnessBy(0.12) }
-            if s.contains("down") { return .brightnessBy(-0.12) }
+            if s.contains("up") || s.contains("increase") || s.contains("more") { return .brightnessBy(0.05) }
+            if s.contains("down") || s.contains("reduce") || s.contains("decrease") || s.contains("lower") || s.contains("less") {
+                return .brightnessBy(-0.05)
+            }
             if let n = number(in: s) { return .brightnessTo(Double(n) / 100.0) }
             return nil
 
@@ -211,29 +223,35 @@ enum Grammar {
             if let n = number(in: s) { return .volumeBy(-Double(n) / 100.0) }
             return .volumeBy(-0.10)
 
-        case "increase", "raise":
-            if s.contains("bright") { return .brightnessBy(0.12) }
-            if s.contains("vol") || s.contains("sound") || s.contains("audio") { return .volumeBy(0.10) }
+        case "increase", "raise", "boost":
+            let step = number(in: s).map { Double($0) / 100.0 } ?? 0.05
+            if s.contains("bright") || s.contains("screen") { return .brightnessBy(step) }
+            if s.contains("vol") || s.contains("sound") || s.contains("audio") { return .volumeBy(step) }
+            if words.count <= 2 { return .adjust(step) }
             return nil
 
-        case "decrease", "lower":
-            if s.contains("bright") { return .brightnessBy(-0.12) }
-            if s.contains("vol") || s.contains("sound") || s.contains("audio") { return .volumeBy(-0.10) }
+        case "reduce", "decrease", "lower":
+            let step = number(in: s).map { Double($0) / 100.0 } ?? 0.05
+            if s.contains("bright") || s.contains("screen") { return .brightnessBy(-step) }
+            if s.contains("vol") || s.contains("sound") || s.contains("audio") { return .volumeBy(-step) }
+            if words.count <= 2 { return .adjust(-step) }
             return nil
 
         case "volume":
             if s.contains("unmute") { return .mute(false) }
             if s.contains("mute") { return .mute(true) }
-            if s.contains("up") { return .volumeBy(0.10) }
-            if s.contains("down") { return .volumeBy(-0.10) }
+            if s.contains("up") || s.contains("increase") || s.contains("more") { return .volumeBy(0.05) }
+            if s.contains("down") || s.contains("reduce") || s.contains("decrease") || s.contains("lower") || s.contains("less") {
+                return .volumeBy(-0.05)
+            }
             if let n = number(in: s) { return .volumeTo(Double(n) / 100.0) }
             return nil
 
         case "turn":
             if s.contains("unmute") || s.contains("sound on") { return .mute(false) }
             if s.contains("mute") || s.contains("sound off") { return .mute(true) }
-            if s.contains("bright") { return .brightnessBy(s.contains("down") ? -0.12 : 0.12) }
-            if s.contains("vol") { return .volumeBy(s.contains("down") ? -0.10 : 0.10) }
+            if s.contains("bright") { return .brightnessBy(s.contains("down") || s.contains("low") ? -0.05 : 0.05) }
+            if s.contains("vol") { return .volumeBy(s.contains("down") || s.contains("low") ? -0.05 : 0.05) }
             if s.contains("up") { return .adjust(0.10) }
             if s.contains("down") { return .adjust(-0.10) }
             return nil
@@ -300,6 +318,25 @@ enum Grammar {
             return .recenterGaze
 
         default:
+            // Common fast actions even if word order shifted ("brightness down", "volume up").
+            if words.count <= 5 {
+                if s.contains("brightness") {
+                    if s.contains("down") || s.contains("reduce") || s.contains("less") || s.contains("low") || s.contains("dim") {
+                        return .brightnessBy(-0.05)
+                    }
+                    if s.contains("up") || s.contains("increase") || s.contains("more") || s.contains("high") {
+                        return .brightnessBy(0.05)
+                    }
+                }
+                if s.contains("volume") || s.contains("sound") {
+                    if s.contains("down") || s.contains("reduce") || s.contains("less") || s.contains("low") {
+                        return .volumeBy(-0.05)
+                    }
+                    if s.contains("up") || s.contains("increase") || s.contains("more") || s.contains("high") {
+                        return .volumeBy(0.05)
+                    }
+                }
+            }
             return nil
         }
     }
@@ -360,13 +397,36 @@ enum Fuzzy {
             ? max(0, 920 - d * 90)
             : max(0, 200 - d * 22)
 
-        // Token overlap, so "brave browser" beats "browser brave".
-        let at = Set(a.split(separator: " "))
-        let bt = Set(b.split(separator: " "))
-        let overlap = at.intersection(bt)
-        if !overlap.isEmpty {
-            let tokenScore = 400 + overlap.count * 60 - min(120, abs(a.count - b.count) * 2)
-            return max(tokenScore, closeMatch)
+        // Token-level similarity (handles phonetic/misheard words like
+        // "bro browser" -> "brave browser" while keeping unrelated words low).
+        let at = a.split(separator: " ").map(String.init)
+        let bt = b.split(separator: " ").map(String.init)
+        if !at.isEmpty, !bt.isEmpty {
+            var totalSim = 0.0
+            for aTok in at {
+                var bestTok = 0.0
+                for bTok in bt {
+                    if aTok == bTok { bestTok = 1.0; break }
+                    if bTok.hasPrefix(aTok) || aTok.hasPrefix(bTok) {
+                        bestTok = max(bestTok, 0.85)
+                    } else {
+                        let td = distance(aTok, bTok)
+                        let sameHead = aTok.first == bTok.first
+                        if td <= 1 { bestTok = max(bestTok, 0.78) }
+                        else if sameHead && td <= 2 && max(aTok.count, bTok.count) >= 4 {
+                            bestTok = max(bestTok, 0.68)
+                        } else if sameHead && td <= 3 && aTok.count >= 3 && bTok.count >= 4 {
+                            bestTok = max(bestTok, 0.56)
+                        }
+                    }
+                }
+                totalSim += bestTok
+            }
+            let avg = totalSim / Double(at.count)
+            if avg >= 0.52 {
+                let tokenScore = Int((avg * 860).rounded()) - min(90, abs(a.count - b.count) * 2)
+                return max(tokenScore, closeMatch)
+            }
         }
         return closeMatch
     }

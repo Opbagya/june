@@ -31,13 +31,30 @@ final class Actions {
         switch intent {
         case .openApp(let name):
             if let place = openPlace(name) { return place }
-            guard let url = findApp(name) else {
-                return Outcome("I can't find an app called \(name)", false)
+            // Prefer what's already open on screen or in a browser tab (e.g.
+            // "open Google Keep" or misheard "bro browser" -> Brave Browser).
+            if let running = runningApp(name, minScore: 440) {
+                running.activate()
+                let title = running.localizedName ?? name
+                return Outcome("Switched to \(title)", true)
             }
-            return launch(url)
+            if let url = findApp(name) {
+                return launch(url)
+            }
+            if AX.isTrustedLive(), let tabHit = AX.selectTab(matching: name) {
+                return Outcome(tabHit.message, true, anchor: tabHit.anchor)
+            }
+            return Outcome("I can't find an app called \(name)", false)
 
         case .quitApp(let name):
             return quitApp(name)
+
+        case .minimize(let name):
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            guard let hit = AX.minimizeWindow(matching: name) else {
+                return Outcome(name.map { "I couldn't find \($0) to minimise" } ?? "Nothing to minimise", false)
+            }
+            return Outcome(hit.message, true, anchor: hit.anchor)
 
         case .closeWindow:
             let what = AX.windowTitle()
@@ -58,7 +75,7 @@ final class Actions {
             return Outcome("I couldn't find that tab", false)
 
         case .closeAppOrTab(let name):
-            if let running = runningApp(name), Fuzzy.score(name, running.localizedName ?? "") >= 620 {
+            if let running = runningApp(name, minScore: 620) {
                 return quit(running)
             }
             guard AX.isTrustedLive() else { return permissionOutcome() }
@@ -154,14 +171,20 @@ final class Actions {
     // MARK: - Apps
 
     func installedNames() -> [String] {
-        var names = loadApps().map { $0.name }
-        names.append(contentsOf: ["Dustbin", "Trash", "Downloads", "Documents", "Desktop", "System Settings"])
-        return names
+        var names = AX.screenContextNames()
+        names.append(contentsOf: loadApps().map { $0.name })
+        names.append(contentsOf: [
+            "Dustbin", "Trash", "Downloads", "Documents", "Desktop", "System Settings",
+            "Brave Browser", "Google Keep", "WhatsApp", "Gemini",
+            "Minimise", "Reduce brightness", "Increase volume"
+        ])
+        return Array(Set(names))
     }
 
     func strongAppMatch(_ query: String) -> Bool {
         let q = aliasedQuery(query)
         if specialPlace(q) != nil { return true }
+        if runningApp(q, minScore: 760) != nil { return true }
         guard let best = Fuzzy.best(q, in: loadApps(), key: { $0.name }) else { return false }
         return best.1 >= 760
     }
@@ -222,6 +245,8 @@ final class Actions {
             "/System/Library/CoreServices"
         ]
         roots.append(NSHomeDirectory() + "/Applications")
+        roots.append(NSHomeDirectory() + "/Applications/Brave Browser Apps.localized")
+        roots.append(NSHomeDirectory() + "/Applications/Chrome Apps.localized")
         roots.append(NSHomeDirectory() + "/Desktop")
 
         for root in roots {
@@ -267,20 +292,29 @@ final class Actions {
     }
 
     private func quitApp(_ name: String) -> Outcome {
-        guard let running = runningApp(name),
-              Fuzzy.score(name, running.localizedName ?? "") >= 500 else {
+        guard let running = runningApp(name, minScore: 440) else {
             return Outcome("\(name) isn't running", false)
         }
         return quit(running)
     }
 
-    private func runningApp(_ name: String) -> NSRunningApplication? {
+    private func runningApp(_ name: String, minScore: Int = 300) -> NSRunningApplication? {
+        let q = aliasedQuery(name)
         let candidates = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && $0.bundleURL?.pathExtension == "app"
         }
-        guard let best = Fuzzy.best(name, in: candidates, key: { $0.localizedName ?? "" }),
-              best.1 >= 300 else { return nil }
-        return best.0
+        var best: (NSRunningApplication, Int)?
+        for app in candidates {
+            let appName = app.localizedName ?? ""
+            let base = Fuzzy.score(q, appName)
+            guard base >= 280 else { continue }
+            // On-screen running apps get a context boost (+180), so slight STT
+            // slips like "bro browser" prefer the open Brave Browser on screen.
+            let total = base + 180
+            if total > (best?.1 ?? 0) { best = (app, total) }
+        }
+        guard let winner = best, winner.1 >= minScore else { return nil }
+        return winner.0
     }
 
     private func quit(_ app: NSRunningApplication) -> Outcome {

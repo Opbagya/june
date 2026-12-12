@@ -422,6 +422,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     var onDebug: ((GazeDebugFrame) -> Void)?
     var onCameraShake: ((Date, Double) -> Void)?
     var onPostureAdjusted: ((String) -> Void)?
+    /// Reports which screen corner (0=TL, 1=TR, 2=BR, 3=BL) the raw eye
+    /// movement is currently pointing toward during Test 1 corner-tracing.
+    var onRawCorner: ((Int?) -> Void)?
     var detectShake = false
 
     let shakeMethod: ShakeMethod = {
@@ -649,16 +652,16 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 self.rollSamples.removeAll(keepingCapacity: true)
             } else if !self.rollSamples.isEmpty {
                 let raw = GazeExtent.estimate(from: self.rollSamples, center: self.centerAnchor)
-                // Deep eye-socket revolution exceeds normal screen edges. Scale
-                // inward (~0.62x) so screen edges & bottom corners are reachable
-                // without straining off-screen, and keep left/right balanced.
+                // Test 1 now traces the 4 actual corners of the MacBook screen,
+                // so ~0.94x maps directly to the true screen corners without
+                // looking outside the lid.
                 let lRaw = max(0.03, raw.maxX - raw.centerX)
                 let rRaw = max(0.03, raw.centerX - raw.minX)
                 let smallH = min(lRaw, rRaw)
-                let leftSpan = min(lRaw, smallH * 1.25) * 0.62
-                let rightSpan = min(rRaw, smallH * 1.25) * 0.62
-                let up = max(0.025, (raw.centerY - raw.minY) * 0.66)
-                let down = max(0.025, (raw.maxY - raw.centerY) * 0.60)
+                let leftSpan = min(lRaw, smallH * 1.30) * 0.94
+                let rightSpan = min(rRaw, smallH * 1.30) * 0.94
+                let up = max(0.020, (raw.centerY - raw.minY) * 0.94)
+                let down = max(0.020, (raw.maxY - raw.centerY) * 0.94)
                 self.liveExtent = GazeExtent(
                     centerX: raw.centerX, centerY: raw.centerY,
                     minX: raw.centerX - rightSpan, maxX: raw.centerX + leftSpan,
@@ -824,6 +827,22 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
         if rollingEnvelope {
             rollSamples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
+            let (cx, cy) = centerAnchor ?? (0.5, 0.5)
+            // Unmirrored camera: mx > cx = looking Left; my < cy = looking Up.
+            let dxScreen = cx - features[1]   // negative = left, positive = right
+            let dyScreen = features[2] - cy   // negative = up, positive = down
+            let corner: Int?
+            if abs(dxScreen) >= 0.022 && abs(dyScreen) >= 0.014 {
+                if dxScreen < 0 && dyScreen < 0 { corner = 0 }       // Top-Left
+                else if dxScreen > 0 && dyScreen < 0 { corner = 1 }  // Top-Right
+                else if dxScreen > 0 && dyScreen > 0 { corner = 2 }  // Bottom-Right
+                else { corner = 3 }                                  // Bottom-Left
+            } else {
+                corner = nil
+            }
+            if onRawCorner != nil {
+                DispatchQueue.main.async { self.onRawCorner?(corner) }
+            }
         }
 
         if streaming {

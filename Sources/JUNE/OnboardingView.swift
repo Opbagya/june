@@ -14,6 +14,7 @@ enum JColor {
 struct OnboardingView: View {
     @ObservedObject var state: AppState
     let onStart: () -> Void
+    let onStop: () -> Void
     let onCalibrate: () -> Void
 
     var body: some View {
@@ -163,7 +164,7 @@ struct OnboardingView: View {
                     .foregroundStyle(JColor.ink)
                 Text(state.calibrated
                      ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
-                     : "Two tests \u{00B7} 5 eye rolls & 20 gaze targets")
+                     : "Two tests \u{00B7} 4-corner rounds & 20 targets")
                     .font(.system(size: 12))
                     .foregroundStyle(JColor.secondary)
             }
@@ -197,7 +198,9 @@ struct OnboardingView: View {
     private var footer: some View {
         HStack(alignment: .bottom, spacing: 24) {
             VStack(alignment: .leading, spacing: 7) {
-                Text("JUNE keeps running in the menu bar after you start it.")
+                Text(state.running
+                     ? "JUNE is running in the menu bar. Stop turns off mic & camera."
+                     : "JUNE keeps running in the menu bar after you start it.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(JColor.secondary)
                 Text("No account  \u{00B7}  no cloud  \u{00B7}  nothing recorded")
@@ -208,10 +211,19 @@ struct OnboardingView: View {
             Spacer(minLength: 12)
 
             VStack(alignment: .trailing, spacing: 8) {
-                Button("Start JUNE") { onStart() }
-                    .buttonStyle(PrimaryButtonStyle(active: state.canStart))
+                if state.running {
+                    Button("Stop JUNE") { onStop() }
+                        .buttonStyle(PrimaryButtonStyle(active: true, accentTint: true))
+                } else {
+                    Button("Start JUNE") { onStart() }
+                        .buttonStyle(PrimaryButtonStyle(active: state.canStart))
+                }
 
-                if !state.canStart {
+                if state.running {
+                    Text("Sensors active \u{00B7} tap Stop when stepping away")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(JColor.accent)
+                } else if !state.canStart {
                     Text("Needs \(state.missing.joined(separator: ", "))")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(JColor.secondary)
@@ -276,13 +288,15 @@ struct QuietButtonStyle: ButtonStyle {
 
 struct PrimaryButtonStyle: ButtonStyle {
     var active = true
+    var accentTint = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let fill = accentTint ? JColor.accent : (active ? JColor.ink : JColor.ink.opacity(0.35))
         configuration.label
             .font(.system(size: 13.5, weight: .medium))
             .foregroundStyle(JColor.paper)
             .frame(width: 168, height: 44)
-            .background(active ? JColor.ink : JColor.ink.opacity(0.35))
+            .background(fill)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .opacity(configuration.isPressed ? 0.85 : 1)
     }

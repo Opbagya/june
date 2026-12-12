@@ -137,16 +137,25 @@ final class CalibrationDemoDelegate: NSObject, NSApplicationDelegate {
         let duration: TimeInterval = 10.0
         let p = min(1, elapsed / duration)
 
+        let roundsDone = min(4, Int(p * 5.0))
+        let sub = (p * 5.0).truncatingRemainder(dividingBy: 1.0)
+        var visited: Set<Int> = []
+        if sub > 0.2 { visited.insert(0) }
+        if sub > 0.45 { visited.insert(1) }
+        if sub > 0.70 { visited.insert(2) }
+        if sub > 0.90 { visited.insert(3) }
+
         canvas.showRollCounter = true
-        canvas.rollProgress = p
+        canvas.rollRoundsDone = roundsDone
+        canvas.rollVisitedCorners = visited
         canvas.showTargets = false
         canvas.activeIndex = nil
         canvas.completedCount = 0
         canvas.guide = nil
         canvas.progress = p
         canvas.testLabel = "Test 1 of 2"
-        canvas.message = "Roll your eyes slowly in a full circle \u{00B7} 5 times"
-        canvas.submessage = "Keep your head still \u{00B7} look deeply to every corner & beyond the screen (measures your eyes\u{2019} outmost range)"
+        canvas.message = "Look at all 4 corners of the screen \u{00B7} 5 rounds"
+        canvas.submessage = "Keep your head still. Visit Top-Left, Top-Right, Bottom-Right, and Bottom-Left along the screen edges."
 
         let angle = -Double.pi / 2 + p * 5.0 * 2 * Double.pi
         let gaze = CGPoint(x: 0.50 + 0.44 * cos(angle),

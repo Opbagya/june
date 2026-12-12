@@ -85,8 +85,8 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 The eye-tracking setup is a full-screen white canvas with **two tests**
 (all stored locally on your Mac, never uploaded):
 
-1. **Test 1 of 2 — Free 5× eye roll** — 1.6 s Center settle followed by 15 seconds to slowly roll your eyes in a full circle 5 times (keeping your head still and looking deeply to every side, even past the screen) to measure your eyes' outmost range.
-2. **Test 2 of 2 — 20 gaze-verified targets** — 9 outer edge/corner/center circles followed by 11 random targets across all 4 quarters of the screen. Each circle turns pine green once your gaze reaches it.
+1. **Test 1 of 2 — 4-corner screen rounds (5×)** — press Enter after reading, hold steady for Center lock, then look along all 4 corners of your MacBook screen (Top-Left → Top-Right → Bottom-Right → Bottom-Left). Each round (`0/5 → 5/5`) only counts once your eyes actually visit all 4 corners.
+2. **Test 2 of 2 — 20 gaze-verified targets** — press Enter when ready, then look at 9 outer/center targets followed by 11 targets across all 4 quarters of the screen. Each circle turns pine green once your gaze reaches it.
 
 Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). It also listens for a light **lid/screen tap** by fusing a micro-shake in the camera (`VNTranslationalImageRegistrationRequest` by default, or `JUNE_SHAKE_METHOD=corner` for the 40-line corner-patch check) with a chassis thump in the microphone, pressing whatever Dock icon, button, or tab you are looking at.
 
@@ -124,7 +124,7 @@ Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
 ./scripts/run.sh                 # build + launch with timings
 ./scripts/build.sh               # build build/JUNE.app
 
-build/JUNE.app/Contents/MacOS/JUNE --self-test          # 87 checks, no TCC
+build/JUNE.app/Contents/MacOS/JUNE --self-test          # 93 checks, no TCC
 build/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
 build/JUNE.app/Contents/MacOS/JUNE --calibration-demo    # canvas only
 build/JUNE.app/Contents/MacOS/JUNE --gaze-demo           # live dot, saved model

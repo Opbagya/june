@@ -138,6 +138,95 @@ enum AX {
         return string(win, kAXTitleAttribute) ?? ""
     }
 
+    /// Minimizes either the focused window or a matching visible/running app window.
+    static func minimizeWindow(matching query: String?) -> (message: String, anchor: CGPoint?)? {
+        func minimize(_ win: AXUIElement, label: String) -> (String, CGPoint?)? {
+            if let button = element(attr(win, kAXMinimizeButtonAttribute)) {
+                let anchor = normalizedCenter(of: button)
+                if press(button) { return ("Minimised \(label)", anchor) }
+            }
+            if AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+                return ("Minimised \(label)", nil)
+            }
+            return nil
+        }
+
+        guard let query, !query.isEmpty else {
+            guard let win = focusedWindow() else { return nil }
+            let what = windowTitle()
+            let label = what.isEmpty ? "window" : "\u{201C}\(what)\u{201D}"
+            if let hit = minimize(win, label: label) { return hit }
+            return Keys.command("m") ? ("Minimised \(label)", nil) : nil
+        }
+
+        // Score all running regular apps, giving a strong context boost to apps
+        // that currently have an open unminimized window on screen.
+        let running = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.bundleURL?.pathExtension == "app"
+        }
+        var best: (app: NSRunningApplication, win: AXUIElement?, title: String, score: Int)?
+        for app in running {
+            let appName = app.localizedName ?? ""
+            let axApp = appElement(app.processIdentifier)
+            let wins = (attr(axApp, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+            let openWins = wins.filter { (attr($0, kAXMinimizedAttribute) as? Bool) != true }
+            let visibleBoost = openWins.isEmpty ? 0 : 180
+
+            var appScore = Fuzzy.score(query, appName)
+            var chosenWin = openWins.first ?? wins.first
+            for w in openWins {
+                let wt = string(w, kAXTitleAttribute) ?? ""
+                let ws = Fuzzy.score(query, wt)
+                if ws > appScore {
+                    appScore = ws
+                    chosenWin = w
+                }
+            }
+            let total = appScore + (appScore >= 300 ? visibleBoost : 0)
+            if total > (best?.score ?? 0) {
+                best = (app, chosenWin, appName, total)
+            }
+        }
+
+        guard let winner = best, winner.score >= 420 else { return nil }
+        if let win = winner.win, let hit = minimize(win, label: winner.title) {
+            return hit
+        }
+        if winner.app.hide() {
+            return ("Hid \(winner.title)", nil)
+        }
+        return nil
+    }
+
+    /// Collects live on-screen context: running app names, visible window titles,
+    /// and open browser tab titles (capped cleanly for speech contextual hints).
+    static func screenContextNames() -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        func add(_ raw: String) {
+            let clean = raw.split(separator: "\u{2014}").first.map(String.init)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard clean.count >= 2, clean.count <= 48, !seen.contains(clean) else { return }
+            seen.insert(clean)
+            result.append(clean)
+        }
+
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            if let name = app.localizedName { add(name) }
+            let axApp = appElement(app.processIdentifier)
+            if let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement] {
+                for win in wins.prefix(4) {
+                    if let title = string(win, kAXTitleAttribute) { add(title) }
+                    for tab in tabs(of: win).prefix(12) {
+                        add(tabTitle(tab))
+                    }
+                }
+            }
+            if result.count >= 40 { break }
+        }
+        return result
+    }
+
     // MARK: - Tabs
 
     /// Finds the first AXTabGroup anywhere under the window (browsers bury it

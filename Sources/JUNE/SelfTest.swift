@@ -143,6 +143,26 @@ enum SelfTest {
             if case .openApp("spotify") = $0 { return true }
             return false
         }
+        expectIntent("minimise Brave Browser") {
+            if case .minimize("brave browser") = $0 { return true }
+            return false
+        }
+        expectIntent("minimize this window") {
+            if case .minimize(nil) = $0 { return true }
+            return false
+        }
+        expectIntent("reduce the brightness") {
+            if case .brightnessBy(let d) = $0 { return abs(d + 0.05) < 0.001 }
+            return false
+        }
+        expectIntent("brightness down") {
+            if case .brightnessBy(let d) = $0 { return abs(d + 0.05) < 0.001 }
+            return false
+        }
+        expectIntent("volume up") {
+            if case .volumeBy(let d) = $0 { return abs(d - 0.05) < 0.001 }
+            return false
+        }
     }
 
     // MARK: - Dictation
@@ -179,6 +199,8 @@ enum SelfTest {
         check("token overlap", Fuzzy.score("code", "visual studio code") > 400)
         check("typo", Fuzzy.score("safri", "safari") > 600)
         check("close app typo", Fuzzy.score("scrip editor", "Script Editor") >= 620)
+        check("phonetic slip bro browser -> Brave Browser",
+              Fuzzy.score("bro browser", "Brave Browser") >= 500)
     }
 
     // MARK: - Values

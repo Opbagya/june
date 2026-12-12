@@ -5,8 +5,9 @@ final class OnboardingWindowController: NSWindowController {
 
     init(state: AppState,
          onStart: @escaping () -> Void,
+         onStop: @escaping () -> Void,
          onCalibrate: @escaping () -> Void) {
-        let root = OnboardingView(state: state, onStart: onStart, onCalibrate: onCalibrate)
+        let root = OnboardingView(state: state, onStart: onStart, onStop: onStop, onCalibrate: onCalibrate)
         let hosting = NSHostingController(rootView: root)
 
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 704),

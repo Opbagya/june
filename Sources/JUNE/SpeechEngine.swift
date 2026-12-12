@@ -76,6 +76,7 @@ final class SpeechEngine {
 
     // Modern SpeechAnalyzer state (macOS 26+)
     private var modernStop: (() -> Void)?
+    private var modernUpdateContext: (([String]) -> Void)?
     private var finalizedEnd: Double = 0
     private var currentStart: Double = 0
     private var currentEnd: Double = 0
@@ -142,6 +143,7 @@ final class SpeechEngine {
 
         modernStop?()
         modernStop = nil
+        modernUpdateContext = nil
 
         request?.endAudio()
         task?.cancel()
@@ -157,6 +159,11 @@ final class SpeechEngine {
         firstPartialAt = nil
     }
 
+    func refreshContext(_ strings: [String]) {
+        contextualStrings = strings
+        modernUpdateContext?(strings)
+    }
+
     // MARK: - Modern SpeechAnalyzer (macOS 26+)
 
     @available(macOS 26.0, *)
@@ -167,14 +174,15 @@ final class SpeechEngine {
         let runner = Task { [weak self] in
             guard let self else { return }
             do {
-                let locale = await SpeechTranscriber.supportedLocale(equivalentTo: localeChoice)
+                // Use DictationTranscriber (.progressiveShortDictation) — the same
+                // short-form model that powers macOS Dictation, with much higher
+                // accuracy on app names & Indian/UK/US English than SpeechTranscriber.
+                let locale = await DictationTranscriber.supportedLocale(equivalentTo: localeChoice)
                     ?? Locale(identifier: "en-US")
 
-                let transcriber = SpeechTranscriber(
+                let transcriber = DictationTranscriber(
                     locale: locale,
-                    transcriptionOptions: [],
-                    reportingOptions: [.volatileResults, .fastResults],
-                    attributeOptions: []
+                    preset: .progressiveShortDictation
                 )
 
                 if let install = try? await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
@@ -233,6 +241,11 @@ final class SpeechEngine {
                         return
                     }
                     self.installModernTap(targetFormat: targetFormat, continuation: continuation)
+                    self.modernUpdateContext = { latest in
+                        let ctx = AnalysisContext()
+                        ctx.contextualStrings[.general] = latest
+                        Task { try? await analyzer.setContext(ctx) }
+                    }
                     self.modernStop = {
                         continuation.finish()
                         resultsTask.cancel()
@@ -248,6 +261,7 @@ final class SpeechEngine {
                     // Fall back seamlessly to SFSpeechRecognizer if SpeechAnalyzer fails.
                     self.usingModern = false
                     self.modernStop = nil
+                    self.modernUpdateContext = nil
                     if self.tapInstalled {
                         self.audio.inputNode.removeTap(onBus: 0)
                         self.tapInstalled = false
