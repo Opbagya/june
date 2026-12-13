@@ -14,6 +14,7 @@ enum SelfTest {
         dictation()
         fuzzy()
         gaze()
+        smoothingPreview()
         values()
         print("")
         print(failures == 0 ? "PASS \(checks) checks" : "FAIL \(failures)/\(checks) checks")
@@ -426,6 +427,27 @@ enum SelfTest {
         check("the centre ring has no direction",
               GazeTracker.lookAngle(target: CGPoint(x: 0.5, y: 0.5),
                                     offset: CGPoint(x: 0.02, y: 0)) == nil)
+    }
+
+    /// The gaze ray in the preview: direction must be the direction of the
+    /// look, the length must stay on the face, and a centred gaze must not
+    /// draw a random line.
+    private static func smoothingPreview() {
+        section("preview ray")
+
+        let origin = CGPoint(x: 100, y: 100)
+        let right = PreviewRay.rayEnd(from: origin, gaze: CGPoint(x: 0.8, y: 0.5))
+        check("a look right draws the ray right", right.x > origin.x + 5)
+        check("a look right does not tilt the ray", abs(right.y - origin.y) < 0.01)
+
+        let up = PreviewRay.rayEnd(from: origin, gaze: CGPoint(x: 0.5, y: 0.2))
+        check("a look up draws the ray up", up.y < origin.y - 5)
+
+        let centre = PreviewRay.rayEnd(from: origin, gaze: CGPoint(x: 0.5, y: 0.5))
+        check("a centred gaze draws nothing", centre == origin)
+
+        let far = PreviewRay.rayEnd(from: origin, gaze: CGPoint(x: 1.4, y: 0.5))
+        check("the ray stays on the face", hypot(far.x - origin.x, far.y - origin.y) <= 38.01)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,

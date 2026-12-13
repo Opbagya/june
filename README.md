@@ -4,7 +4,7 @@ A local, hands-free layer for macOS. Speak, glance, and the Mac does the rest.
 
 No account, no cloud, no recordings. One small menu-bar process.
 
-> Status: `0.31` — voice control, tabs, windows, menus, system values, dictation
+> Status: `0.33` — voice control, tabs, windows, menus, system values, dictation
 > and eye-tracked pointing are working. Gaze moves a small dot; `open`, `okay`,
 > `click` and `right click` act exactly where you are looking. Gaze accuracy is
 > back to the pure `new-base-v3` baseline, with supervised calibration so the
@@ -100,6 +100,8 @@ The eye-tracking setup is a full-screen white canvas with **one test** of
   you can that way — you never get stuck on one ring.
 
 Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). The mapping is the pure `new-base-v3` baseline: no hidden edge-pull, no background posture drift. Say **recenter gaze** for a single, explicit nudge if you have moved the laptop.
+
+The **Camera Preview** (menu bar, or `P` during calibration) shows what JUNE is reading: the camera frame with the face, nose and eye contours, a red pupil dot, an **amber ray from each pupil** in the direction the eye is looking, and two magnified **eye crops** at real camera resolution. The ray and the crops are readouts only — they never feed the model.
 
 The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head, tracking down to 0.045 eye openness for squinted lids). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused. Total persisted calibration state is ~1.5 KB in local `UserDefaults`.
 

@@ -238,7 +238,7 @@ final class CalibrationCanvas: NSView {
 
         let cardW: CGFloat = 204
         let videoH = cardW * (frame.size.height / frame.size.width)
-        let footerH: CGFloat = 42
+        let footerH: CGFloat = 66
         let cardH = videoH + footerH
         let cardX: CGFloat = 22
         let cardY = bounds.height - cardH - 54
@@ -333,16 +333,23 @@ final class CalibrationCanvas: NSView {
             NSBezierPath(ovalIn: NSRect(x: m.x - 2.5, y: m.y - 2.5, width: 5, height: 5)).fill()
         }
 
-        let stripY = videoRect.maxY + 7
-        drawMiniPatch(frame.rightPatch, at: NSPoint(x: cardRect.minX + 8, y: stripY), label: "R")
-        drawMiniPatch(frame.leftPatch, at: NSPoint(x: cardRect.minX + 64, y: stripY), label: "L")
+        // Where the eyes are pointing right now, from each pupil.
+        if let gaze {
+            for pupil in [frame.leftPupil, frame.rightPupil].compactMap({ $0 }) {
+                PreviewRay.strokeRay(from: mapPoint(pupil), gaze: gaze)
+            }
+        }
+
+        let stripY = videoRect.maxY + 6
+        drawEyeCrop(frame.rightCropImage, at: NSPoint(x: cardRect.minX + 8, y: stripY), label: "R")
+        drawEyeCrop(frame.leftCropImage, at: NSPoint(x: cardRect.minX + 92, y: stripY), label: "L")
 
         let info = String(format: "open %.2f\nP hide", frame.openness)
         let infoAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular),
             .foregroundColor: NSColor.white.withAlphaComponent(0.75)
         ]
-        (info as NSString).draw(at: NSPoint(x: cardRect.minX + 122, y: stripY + 2),
+        (info as NSString).draw(at: NSPoint(x: cardRect.minX + 168, y: stripY + 10),
                                 withAttributes: infoAttrs)
 
         NSColor.black.withAlphaComponent(0.22).setStroke()
@@ -350,38 +357,41 @@ final class CalibrationCanvas: NSView {
         bg.stroke()
     }
 
-    private func drawMiniPatch(_ patch: [Double]?, at origin: NSPoint, label: String) {
-        let cellW: CGFloat = 8.0
-        let cellH: CGFloat = 6.0
-        let cols = GazeFeatures.patchWidth
-        let rows = GazeFeatures.patchHeight
-        let box = NSRect(x: origin.x, y: origin.y,
-                         width: CGFloat(cols) * cellW, height: CGFloat(rows) * cellH)
+    /// One eye at real camera resolution, larger than the 6×4 model summary.
+    /// If the crop is missing the box stays as a dark placeholder, so the
+    /// layout does not jump.
+    private func drawEyeCrop(_ image: CGImage?, at origin: NSPoint, label: String) {
+        let height: CGFloat = 54
+        let width: CGFloat = 74
+        let box = NSRect(x: origin.x, y: origin.y, width: width, height: height)
 
-        NSColor(calibratedWhite: 0.20, alpha: 1).setFill()
-        box.fill()
+        NSColor(calibratedWhite: 0.16, alpha: 1).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).fill()
 
-        if let patch, patch.count == cols * rows {
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let v = patch[r * cols + (cols - 1 - c)]
-                    let g = CGFloat(min(1, max(0, (v + 2.0) / 4.0)))
-                    NSColor(calibratedWhite: g, alpha: 1).setFill()
-                    NSRect(x: origin.x + CGFloat(c) * cellW,
-                           y: origin.y + CGFloat(r) * cellH,
-                           width: cellW + 0.3, height: cellH + 0.3).fill()
-                }
-            }
+        if let image, let ctx = NSGraphicsContext.current?.cgContext {
+            // Mirror it like the video beside it, and keep the eye's aspect.
+            let fit = min(box.width / CGFloat(image.width), box.height / CGFloat(image.height))
+            let w = CGFloat(image.width) * fit
+            let h = CGFloat(image.height) * fit
+            let target = NSRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
+            ctx.saveGState()
+            NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).addClip()
+            ctx.translateBy(x: target.maxX, y: target.maxY)
+            ctx.scaleBy(x: -1, y: -1)
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(origin: .zero, size: target.size))
+            ctx.restoreGState()
         }
 
         NSColor.white.withAlphaComponent(0.25).setStroke()
-        NSBezierPath(rect: box).stroke()
+        NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).stroke()
 
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 8.5, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.65)
+            .foregroundColor: NSColor.white.withAlphaComponent(0.75)
         ]
-        (label as NSString).draw(at: NSPoint(x: origin.x + 2, y: origin.y + 1), withAttributes: attrs)
+        (label as NSString).draw(at: NSPoint(x: origin.x + 4, y: origin.y + 2),
+                                 withAttributes: attrs)
     }
 
     private func drawChrome() {

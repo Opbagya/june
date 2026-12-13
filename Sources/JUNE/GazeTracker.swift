@@ -545,6 +545,10 @@ struct GazeDebugFrame {
     let rightPupil: CGPoint?
     let leftPatch: [Double]?
     let rightPatch: [Double]?
+    /// The eye crop at 2×, drawn so the pupil is visible. Diagnostic only:
+    /// the model still reads the 6×4 summary, never this image.
+    let leftCropImage: CGImage?
+    let rightCropImage: CGImage?
     let yaw: Double
     let pitch: Double
     let roll: Double
@@ -1316,6 +1320,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let landmarks = face?.landmarks
         let leftEye = landmarks?.leftEye?.pointsInImage(imageSize: size) ?? []
         let rightEye = landmarks?.rightEye?.pointsInImage(imageSize: size) ?? []
+        let leftCrop = extracted?.leftCrop ?? patchRect(leftEye)
+        let rightCrop = extracted?.rightCrop ?? patchRect(rightEye)
 
         return GazeDebugFrame(
             image: cgImage,
@@ -1326,17 +1332,53 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             noseCrest: landmarks?.noseCrest?.pointsInImage(imageSize: size) ?? [],
             leftEye: leftEye,
             rightEye: rightEye,
-            leftCrop: extracted?.leftCrop ?? patchRect(leftEye),
-            rightCrop: extracted?.rightCrop ?? patchRect(rightEye),
+            leftCrop: leftCrop,
+            rightCrop: rightCrop,
             leftPupil: extracted?.leftPupil,
             rightPupil: extracted?.rightPupil,
             leftPatch: extracted?.leftPatch,
             rightPatch: extracted?.rightPatch,
+            leftCropImage: eyeImage(leftCrop, from: cgImage, size: size),
+            rightCropImage: eyeImage(rightCrop, from: cgImage, size: size),
             yaw: face?.yaw?.doubleValue ?? 0,
             pitch: face?.pitch?.doubleValue ?? 0,
             roll: face?.roll?.doubleValue ?? 0,
             openness: extracted?.openness ?? 0
         )
+    }
+
+    /// Two-times magnified copy of one eye, so the pupil can be seen clearly.
+    ///
+    /// This is for the eye, not for the model: the ridge fit still reads the
+    /// 6×4 contrast-normalised summary. Upscaling adds no information — it only
+    /// stops the eye from being a 48×24 pt block of cells — and the redraw
+    /// through a bitmap means the image owns its pixels instead of borrowing
+    /// the capture pool buffer.
+    private static func eyeImage(_ rect: CGRect?, from image: CGImage,
+                                 size: CGSize) -> CGImage? {
+        guard let rect, rect.width >= 6, rect.height >= 4 else { return nil }
+        // The crop boxes are bottom-left pixel space; CGImage is top-left.
+        let crop = CGRect(x: rect.minX,
+                          y: size.height - rect.maxY,
+                          width: rect.width,
+                          height: rect.height)
+            .integral
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !crop.isNull, crop.width >= 4, crop.height >= 3,
+              let cropped = image.cropping(to: crop) else { return nil }
+
+        let scale: CGFloat = 2
+        let width = Int(crop.width * scale)
+        let height = Int(crop.height * scale)
+        guard width >= 8, height >= 6,
+              let ctx = CGContext(data: nil, width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
     }
 
     private static func patchRect(_ points: [CGPoint]) -> CGRect? {

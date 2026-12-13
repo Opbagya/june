@@ -1,5 +1,61 @@
 import AppKit
 
+/// The amber ray drawn from each pupil toward what JUNE currently believes the
+/// eye is looking at. It is a readout, not an input: nothing here feeds the
+/// model, and the math is a pure function so the direction can be tested.
+///
+/// The preview is mirrored (it reads like a mirror), and a mirrored reflection
+/// looks toward the same side of the room as the person, so a look at the right
+/// of the screen points right in the view. Screen y already runs down, which is
+/// the view's direction too, because the view is flipped.
+enum PreviewRay {
+
+    static let colour = NSColor(calibratedRed: 0.99, green: 0.80, blue: 0.36, alpha: 0.95)
+
+    /// Where the ray ends. Length grows with how far from the centre the gaze
+    /// is, so a small look does not draw a line across the whole face, and a
+    /// look past the edge does not draw one out of the window.
+    static func rayEnd(from origin: CGPoint, gaze: CGPoint) -> CGPoint {
+        let dx = gaze.x - 0.5
+        let dy = gaze.y - 0.5
+        let magnitude = hypot(dx, dy)
+        guard magnitude > 0.0001 else { return origin }
+        let length = min(38, max(9, 10 + magnitude * 120))
+        return CGPoint(x: origin.x + dx / magnitude * length,
+                       y: origin.y + dy / magnitude * length)
+    }
+
+    static func strokeRay(from origin: CGPoint, gaze: CGPoint) {
+        let end = rayEnd(from: origin, gaze: gaze)
+        guard end != origin else { return }
+
+        let shaft = NSBezierPath()
+        shaft.lineWidth = 1.6
+        shaft.lineCapStyle = .round
+        shaft.move(to: origin)
+        shaft.line(to: end)
+        colour.setStroke()
+        shaft.stroke()
+
+        let angle = atan2(end.y - origin.y, end.x - origin.x)
+        let head: CGFloat = 5.5
+        let wings = NSBezierPath()
+        wings.lineWidth = 1.6
+        wings.lineCapStyle = .round
+        for turn in [CGFloat.pi * 0.82, -CGFloat.pi * 0.82] {
+            let a = angle + turn
+            wings.move(to: end)
+            wings.line(to: CGPoint(x: end.x + cos(a) * head,
+                                   y: end.y + sin(a) * head))
+        }
+        wings.stroke()
+
+        colour.setFill()
+        NSBezierPath(ovalIn: NSRect(x: end.x - 1.6, y: end.y - 1.6,
+                                    width: 3.2, height: 3.2)).fill()
+    }
+}
+
 /// Small floating window that shows what the eye tracker is actually reading:
 /// the camera frame, face/eye contours, the pupil points and the patch crops,
 /// plus the live gaze readout. It is a testing aid, so it can be collapsed to
@@ -131,10 +187,16 @@ final class CameraPreviewView: NSView {
                           y: headerHeight,
                           width: bounds.width - 20,
                           height: bounds.height - headerHeight - footerHeight)
+        let crops = (debugFrame?.leftCropImage != nil || debugFrame?.rightCropImage != nil)
+        let stripHeight: CGFloat = crops ? 62 : 0
+        let videoArea = NSRect(x: body.minX, y: body.minY,
+                               width: body.width, height: body.height - stripHeight)
         if let frame = debugFrame, frame.size.width > 0, frame.size.height > 0 {
-            drawFrame(frame, in: body)
+            drawFrame(frame, in: videoArea)
+            drawEyeStrip(frame, in: NSRect(x: body.minX, y: videoArea.maxY,
+                                           width: body.width, height: stripHeight))
         } else {
-            drawPlaceholder(in: body)
+            drawPlaceholder(in: videoArea)
         }
         drawFooter()
     }
@@ -279,6 +341,64 @@ final class CameraPreviewView: NSView {
             ring.lineWidth = 1
             NSColor.white.withAlphaComponent(0.55).setStroke()
             ring.stroke()
+        }
+
+        // The gaze ray: from each pupil toward what JUNE thinks the eye is
+        // looking at, so a wrong reading is visible before it reaches the dot.
+        if let gaze {
+            for pupil in [frame.leftPupil, frame.rightPupil].compactMap({ $0 }) {
+                PreviewRay.strokeRay(from: map(pupil), gaze: gaze)
+            }
+        }
+    }
+
+    /// Two magnified eye crops under the camera image. The 6×4 cells in the
+    /// model were never the measurement — the pupil is found at full camera
+    /// resolution — so this shows the real pixels the pupil finder saw.
+    private func drawEyeStrip(_ frame: GazeDebugFrame, in strip: NSRect) {
+        guard strip.height >= 30 else { return }
+        let pairs: [(CGImage?, String)] = [(frame.rightCropImage, "R"),
+                                           (frame.leftCropImage, "L")]
+        let images = pairs.filter { $0.0 != nil }
+        guard !images.isEmpty else { return }
+
+        let height = strip.height - 10
+        let gap: CGFloat = 10
+        let width = min(height * 4 / 3, (strip.width - gap * 3) / 2)
+        var x = strip.midX - (width * 2 + gap) / 2
+        let y = strip.minY + 5
+
+        for (image, label) in images {
+            let rect = NSRect(x: x, y: y, width: width, height: height)
+            NSColor(calibratedWhite: 0.02, alpha: 0.7).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+
+            if let image, let ctx = NSGraphicsContext.current?.cgContext {
+                let fit = min(rect.width / CGFloat(image.width), rect.height / CGFloat(image.height))
+                let w = CGFloat(image.width) * fit
+                let h = CGFloat(image.height) * fit
+                let target = NSRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
+                ctx.saveGState()
+                NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).addClip()
+                ctx.translateBy(x: target.maxX, y: target.maxY)
+                ctx.scaleBy(x: -1, y: -1)
+                ctx.interpolationQuality = .high
+                ctx.draw(image, in: CGRect(origin: .zero, size: target.size))
+                ctx.restoreGState()
+            }
+
+            NSColor.white.withAlphaComponent(0.18).setStroke()
+            let border = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
+            border.lineWidth = 1
+            border.stroke()
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 8.5, weight: .medium),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.85)
+            ]
+            (label as NSString).draw(at: NSPoint(x: rect.minX + 4, y: rect.minY + 2),
+                                     withAttributes: attrs)
+            x += width + gap
         }
     }
 
