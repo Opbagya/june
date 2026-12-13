@@ -10,8 +10,8 @@ final class GazeEdgeScroller {
     }
 
     private static let enabledKey = "june.gaze.edgeScroll"
-    static let dwellSeconds: TimeInterval = 2.2
-    static let verticalSpeedPerSec: Double = 210.0
+    static let dwellSeconds: TimeInterval = 2.0
+    static let verticalSpeedPerSec: Double = 220.0
     static let horizontalSpeedPerSec: Double = 180.0
 
     var enabled: Bool {
@@ -34,18 +34,25 @@ final class GazeEdgeScroller {
     }
 
     /// Pure edge classifier in top-left normalized `[0..1, 0..1]` gaze space.
-    static func edge(for p: CGPoint) -> Edge? {
-        if p.y >= 0.88 { return .down }
+    /// Bottom edge starts at `y >= 0.80` (bottom of a browser above the Dock),
+    /// with optional hysteresis once dwelling/scrolling in that edge.
+    static func edge(for p: CGPoint, current: Edge? = nil) -> Edge? {
+        let downY: CGFloat = (current == .down) ? 0.77 : 0.80
+        let upY: CGFloat   = (current == .up) ? 0.16 : 0.13
+        let leftX: CGFloat = (current == .left) ? 0.09 : 0.07
+        let rightX: CGFloat = (current == .right) ? 0.91 : 0.93
+
+        if p.y >= downY { return .down }
         // Exclude top-center HUD pill strip so glancing at notifications won't scroll.
-        if p.y <= 0.12, !(p.x > 0.28 && p.x < 0.72 && p.y < 0.055) { return .up }
-        if p.x <= 0.06 { return .left }
-        if p.x >= 0.94 { return .right }
+        if p.y <= upY, !(p.x > 0.28 && p.x < 0.72 && p.y < 0.055) { return .up }
+        if p.x <= leftX { return .left }
+        if p.x >= rightX { return .right }
         return nil
     }
 
     /// Pure decision step so `--self-test` can verify dwell timing and instant stop.
     func evaluate(point: CGPoint?, found: Bool, active: Bool, at t: TimeInterval) -> Edge? {
-        guard enabled, active, found, let point, let edge = Self.edge(for: point) else {
+        guard enabled, active, found, let point, let edge = Self.edge(for: point, current: currentEdge) else {
             currentEdge = nil
             enteredAt = 0
             return nil
@@ -63,10 +70,25 @@ final class GazeEdgeScroller {
         if target == scrollingEdge { return }
         scrollingEdge = target
         if let target {
+            ensureCursorInFrontWindow()
             startTimer(for: target)
         } else {
             stopTimer()
         }
+    }
+
+    /// macOS WindowServer routes scroll-wheel CGEvents to whichever window is
+    /// under the mouse pointer. If the cursor is sitting up at the menu bar or
+    /// over the Dock, move it inside the frontmost window so scrolling lands
+    /// inside the active browser/app.
+    private func ensureCursorInFrontWindow() {
+        guard let win = AX.frontWindowFrame(),
+              let primary = NSScreen.screens.first else { return }
+        let mouseAppKit = NSEvent.mouseLocation
+        let mouseCG = CGPoint(x: mouseAppKit.x, y: primary.frame.height - mouseAppKit.y)
+        let safe = win.insetBy(dx: 24, dy: 48)
+        guard safe.width > 0, safe.height > 0, !safe.contains(mouseCG) else { return }
+        CGWarpMouseCursorPosition(CGPoint(x: win.midX, y: win.midY))
     }
 
     func reset() {

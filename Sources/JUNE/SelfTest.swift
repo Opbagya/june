@@ -739,18 +739,19 @@ enum SelfTest {
             return firedUp && firedDown
         }())
 
-        // Gaze edge auto-scroll: dwells >= 2.2s then stops immediately when gaze moves away.
+        // Gaze edge auto-scroll: dwells >= 2.0s at browser bottom above Dock then stops immediately.
         check("gaze edge scroll dwells before scrolling and stops immediately", {
             let scroller = GazeEdgeScroller()
             scroller.enabled = true
-            let before = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.93), found: true, active: true, at: 0.0)
-            let tooSoon = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.93), found: true, active: true, at: 1.5)
-            let active = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.93), found: true, active: true, at: 2.3)
-            let stopped = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.50), found: true, active: true, at: 2.4)
-            return before == nil && tooSoon == nil && active == .down && stopped == nil
+            let before = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.84), found: true, active: true, at: 0.0)
+            let tooSoon = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.84), found: true, active: true, at: 1.5)
+            let active = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.84), found: true, active: true, at: 2.1)
+            let jitterHold = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.78), found: true, active: true, at: 2.2)
+            let stopped = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.50), found: true, active: true, at: 2.3)
+            return before == nil && tooSoon == nil && active == .down && jitterHold == .down && stopped == nil
         }())
         check("gaze edge scroll detects all 4 edges and skips top-center HUD pill",
-              GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.92)) == .down
+              GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.84)) == .down
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.2, y: 0.04)) == .up
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.02)) == nil
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.03, y: 0.5)) == .left

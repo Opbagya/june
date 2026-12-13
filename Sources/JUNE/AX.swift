@@ -111,11 +111,26 @@ enum AX {
         return role(el)
     }
 
+    static func frontWindowFrame() -> CGRect? {
+        guard let win = focusedWindow(),
+              let posVal = attr(win, kAXPositionAttribute),
+              let sizeVal = attr(win, kAXSizeAttribute),
+              CFGetTypeID(posVal) == AXValueGetTypeID(),
+              CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return nil }
+        var pos = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(posVal as! AXValue, .cgPoint, &pos),
+              AXValueGetValue(sizeVal as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin: pos, size: size)
+    }
+
     static func isTextTarget() -> Bool {
         guard let r = focusedRole() else { return false }
+        if r == "AXWebArea" { return false }
         let textRoles: Set<String> = [
             "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField",
-            "AXSecureTextField", "AXWebArea"
+            "AXSecureTextField"
         ]
         if textRoles.contains(r) { return true }
         if let el = focusedElement(), attr(el, kAXSelectedTextAttribute) != nil { return true }
@@ -264,10 +279,13 @@ enum AX {
         }
 
         guard let win = focusedWindow() else { return false }
-        let fields = walkElements(in: win, maxNodes: 280, maxDepth: 12) { el in
-            guard editableRoles.contains(role(el) ?? "") else { return false }
-            guard let center = normalizedCenter(of: el) else { return false }
-            return center.y >= 0.03 && center.y <= 0.95
+        let webArea = walkElements(in: win, maxNodes: 150, maxDepth: 14) {
+            role($0) == "AXWebArea"
+        }.first
+        let searchRoot = webArea ?? win
+        var fields = findEditableFields(in: searchRoot, maxNodes: 800, maxDepth: 28)
+        if fields.isEmpty, webArea != nil {
+            fields = findEditableFields(in: win, maxNodes: 300, maxDepth: 14)
         }
         guard !fields.isEmpty else { return false }
 
@@ -275,6 +293,24 @@ enum AX {
             scoreField(a, gaze: normalized) < scoreField(b, gaze: normalized)
         } ?? fields[0]
         return activateField(best)
+    }
+
+    private static func findEditableFields(in root: AXUIElement,
+                                           maxNodes: Int,
+                                           maxDepth: Int) -> [AXUIElement] {
+        let editableRoles: Set<String> = [
+            "AXTextField", "AXSearchField", "AXComboBox", "AXTextArea"
+        ]
+        return walkElements(in: root, maxNodes: maxNodes, maxDepth: maxDepth) { el in
+            guard editableRoles.contains(role(el) ?? "") else { return false }
+            guard let sizeVal = attr(el, kAXSizeAttribute),
+                  CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return false }
+            var size = CGSize.zero
+            guard AXValueGetValue(sizeVal as! AXValue, .cgSize, &size),
+                  size.width >= 40, size.height >= 16 else { return false }
+            guard let center = normalizedCenter(of: el) else { return false }
+            return center.y >= 0.03 && center.y <= 0.95
+        }
     }
 
     private static func scoreField(_ el: AXUIElement, gaze: CGPoint?) -> Double {
@@ -307,14 +343,15 @@ enum AX {
                                      maxDepth: Int,
                                      matching predicate: (AXUIElement) -> Bool) -> [AXUIElement] {
         var matches: [AXUIElement] = []
-        var stack: [(AXUIElement, Int)] = [(root, 0)]
-        var visited = 0
-        while let (el, depth) = stack.popLast(), visited < maxNodes {
-            visited += 1
+        var queue: [(AXUIElement, Int)] = [(root, 0)]
+        var head = 0
+        while head < queue.count, head < maxNodes {
+            let (el, depth) = queue[head]
+            head += 1
             if predicate(el) { matches.append(el) }
             guard depth < maxDepth else { continue }
-            for child in children(el).reversed() {
-                stack.append((child, depth + 1))
+            for child in children(el) {
+                queue.append((child, depth + 1))
             }
         }
         return matches

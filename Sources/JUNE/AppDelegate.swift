@@ -284,14 +284,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.earlyActed = (normalized, Date())
             self.route(text, firstPartial: partialAt, speechEnd: Date())
         }
+        let delay: TimeInterval = {
+            if case .startTyping = intent { return 0.42 }
+            return 0.18
+        }()
         earlyWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func canActEarly(_ intent: Intent) -> Bool {
         switch intent {
         case .openApp(let name): return session.actions.strongAppMatch(name)
-        case .mute, .undo, .newTab, .switchTab: return true
+        case .mute, .undo, .newTab, .switchTab, .startTyping: return true
         default: return false
         }
     }

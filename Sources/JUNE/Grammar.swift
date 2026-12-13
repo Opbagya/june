@@ -124,7 +124,7 @@ enum Grammar {
         let bareVerbs: Set<String> = [
             "open", "launch", "start", "go", "quit", "close", "end",
             "click", "show", "minimize", "minimise", "switch", "increase",
-            "reduce", "decrease", "lower", "raise", "turn", "type", "can", "could", "please"
+            "reduce", "decrease", "lower", "raise", "turn", "can", "could", "please"
         ]
         if words.count == 1 && bareVerbs.contains(first) { return true }
 
