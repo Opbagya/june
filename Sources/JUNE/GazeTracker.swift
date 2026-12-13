@@ -25,10 +25,12 @@ struct GazeExtent: Codable, Equatable {
     var minY: Double
     var maxY: Double
 
+    /// Pure new-base-v3 (v0.25 / 7cdbc0e) defaults. The tighter 0.37..0.63
+    /// variant added in v0.26 amplified the corner pull and is gone.
     static let `default` = GazeExtent(
         centerX: 0.50, centerY: 0.50,
-        minX: 0.37, maxX: 0.63,
-        minY: 0.36, maxY: 0.64
+        minX: 0.30, maxX: 0.70,
+        minY: 0.34, maxY: 0.68
     )
 
     func normalize(mx: Double, my: Double) -> (nx: Double, ny: Double) {
@@ -70,6 +72,167 @@ struct GazeExtent: Codable, Equatable {
                           minX: min(minX, cx - 0.025), maxX: max(maxX, cx + 0.025),
                           minY: min(minY, cy - 0.020), maxY: max(maxY, cy + 0.020))
     }
+
+    /// One supervised measurement: "the pupil was at this position while the
+    /// user was looking at this point on screen".
+    struct Pair {
+        var target: CGPoint
+        var pupil: CGPoint
+    }
+
+    /// Fits the pupil→screen travel from confirmed calibration rings.
+    ///
+    /// The eye may only travel so far, so the mapping has to stretch that
+    /// travel across the whole screen: a user whose pupil moves 0.05 to the
+    /// left still has to reach the left edge. Each far-edge ring says "this
+    /// pupil position means this point on screen"; the implied travel of each
+    /// ring is combined by the median, so one odd glance cannot distort the
+    /// result. A ring on an axis (West, East, North, South) is preferred over
+    /// a corner ring for that axis, because a diagonal look shares its travel
+    /// between both axes.
+    ///
+    /// The camera is unmirrored: looking **left** moves the pupil to a larger
+    /// x, looking **right** to a smaller x, looking **up** to a smaller y and
+    /// looking **down** to a larger y.
+    static func fit(_ pairs: [Pair], center: CGPoint) -> GazeExtent {
+        var ext = GazeExtent(centerX: center.x, centerY: center.y,
+                             minX: center.x - 0.20, maxX: center.x + 0.20,
+                             minY: center.y - 0.16, maxY: center.y + 0.16)
+
+        struct Travel { var value: Double; var pure: Bool }
+
+        func median(_ xs: [Travel]) -> Double? {
+            guard !xs.isEmpty else { return nil }
+            let s = xs.sorted { $0.value < $1.value }
+            if s.count % 2 == 1 { return s[s.count / 2].value }
+            return (s[s.count / 2 - 1].value + s[s.count / 2].value) / 2
+        }
+        func pick(_ xs: [Travel]) -> Double? {
+            let pure = xs.filter { $0.pure }
+            return median(pure.isEmpty ? xs : pure)
+        }
+
+        var left: [Travel] = []
+        var right: [Travel] = []
+        var up: [Travel] = []
+        var down: [Travel] = []
+
+        for p in pairs {
+            let u = p.pupil.x - center.x
+            let v = p.pupil.y - center.y
+            // A ring on the vertical centre line is a pure up/down look; a ring
+            // on the horizontal centre line is a pure left/right look.
+            let pureVertical = abs(p.target.x - 0.5) < 0.001
+            let pureHorizontal = abs(p.target.y - 0.5) < 0.001
+
+            if p.target.x <= 0.10, u > 0.004 {
+                left.append(Travel(value: 0.46 * u / max(0.05, 0.5 - p.target.x),
+                                   pure: pureHorizontal))
+            } else if p.target.x >= 0.90, u < -0.004 {
+                right.append(Travel(value: 0.46 * -u / max(0.05, p.target.x - 0.5),
+                                    pure: pureHorizontal))
+            }
+            if p.target.y <= 0.10, v < -0.004 {
+                up.append(Travel(value: 0.46 * -v / max(0.05, 0.5 - p.target.y),
+                                 pure: pureVertical))
+            } else if p.target.y >= 0.90, v > 0.004 {
+                down.append(Travel(value: 0.46 * v / max(0.05, p.target.y - 0.5),
+                                   pure: pureVertical))
+            }
+        }
+
+        if let m = pick(left) { ext.maxX = center.x + m }
+        if let m = pick(right) { ext.minX = center.x - m }
+        if let m = pick(up) { ext.minY = center.y - m }
+        if let m = pick(down) { ext.maxY = center.y + m }
+
+        // Clamp so a single odd glance cannot make the dot hypersensitive.
+        ext.minX = min(ext.minX, ext.centerX - 0.045)
+        ext.maxX = max(ext.maxX, ext.centerX + 0.045)
+        ext.minY = min(ext.minY, ext.centerY - 0.035)
+        ext.maxY = max(ext.maxY, ext.centerY + 0.035)
+        ext.minX = max(ext.minX, ext.centerX - 0.35)
+        ext.maxX = min(ext.maxX, ext.centerX + 0.35)
+        ext.minY = max(ext.minY, ext.centerY - 0.30)
+        ext.maxY = min(ext.maxY, ext.centerY + 0.30)
+        return ext
+    }
+}
+
+/// **Calibration truth correction.** A ridge fit over 57 eye features with
+/// only ~200 samples shrinks toward the mean, so corners never quite arrive.
+/// This learns the residual shape from the calibration targets themselves —
+/// a small global shift plus a separate gain for each of the four directions —
+/// and applies it to the live gaze point. Nothing drifts: the numbers are
+/// fixed the moment calibration ends.
+struct GazeCorrection: Codable, Equatable {
+    var shiftX: Double = 0
+    var shiftY: Double = 0
+    var left: Double = 1
+    var right: Double = 1
+    var up: Double = 1
+    var down: Double = 1
+
+    static let identity = GazeCorrection()
+
+    func apply(_ p: CGPoint) -> CGPoint {
+        let x = p.x <= 0.5 ? 0.5 + left * (p.x - 0.5) + shiftX
+                           : 0.5 + right * (p.x - 0.5) + shiftX
+        let y = p.y <= 0.5 ? 0.5 + up * (p.y - 0.5) + shiftY
+                           : 0.5 + down * (p.y - 0.5) + shiftY
+        return CGPoint(x: min(1.02, max(-0.02, x)), y: min(1.02, max(-0.02, y)))
+    }
+
+    /// Least-squares fit of the correction against the calibration targets.
+    static func fit(samples: [GazeSample], model: GazeModel) -> GazeCorrection {
+        var c = GazeCorrection()
+        let pairs = samples.compactMap { s -> (CGPoint, CGPoint)? in
+            guard let p = model.point(s.features) else { return nil }
+            return (p, CGPoint(x: s.x, y: s.y))
+        }
+        guard pairs.count >= 8 else { return c }
+
+        var dx = 0.0, dy = 0.0
+        for (p, t) in pairs {
+            dx += t.x - p.x
+            dy += t.y - p.y
+        }
+        c.shiftX = min(0.05, max(-0.05, dx / Double(pairs.count)))
+        c.shiftY = min(0.05, max(-0.05, dy / Double(pairs.count)))
+
+        func gain(for side: Int) -> Double {
+            var num = 0.0, den = 0.0
+            for (p, t) in pairs {
+                let target = side < 2 ? t.x : t.y
+                let shifted = side < 2 ? p.x + c.shiftX : p.y + c.shiftY
+                let onSide = (side % 2 == 0) ? target <= 0.5 : target >= 0.5
+                guard onSide else { continue }
+                num += (shifted - 0.5) * (target - 0.5)
+                den += (shifted - 0.5) * (shifted - 0.5)
+            }
+            guard den > 1e-6 else { return 1 }
+            return min(2.6, max(0.5, num / den))
+        }
+        c.left = gain(for: 0)
+        c.right = gain(for: 1)
+        c.up = gain(for: 2)
+        c.down = gain(for: 3)
+        return c
+    }
+
+    /// Root-mean-square error of the *corrected* prediction against targets.
+    static func rms(samples: [GazeSample], model: GazeModel, correction: GazeCorrection) -> Double {
+        var err = 0.0
+        var n = 0
+        for s in samples {
+            guard let p = model.point(s.features) else { continue }
+            let c = correction.apply(p)
+            err += (c.x - s.x) * (c.x - s.x) + (c.y - s.y) * (c.y - s.y)
+            n += 1
+        }
+        guard n > 0 else { return 1 }
+        return sqrt(err / Double(n))
+    }
 }
 
 /// Eye-only feature vector: normalized pupil travel + quadratic terms +
@@ -91,7 +254,7 @@ enum GazeFeatures {
     static let patchCount = patchWidth * patchHeight
     static let patchOffset = 9
     static let dimension = patchOffset + patchCount * 2
-    static let schema = 6
+    static let schema = 7
 
     static let minimumSamples = 45
 }
@@ -288,6 +451,7 @@ enum GazeModelStore {
     private static let keyExtent = "june.gaze.extent"
     private static let keyN = "june.gaze.frames"
     private static let keyError = "june.gaze.error"
+    private static let keyCorrection = "june.gaze.correction"
 
     static var exists: Bool {
         guard UserDefaults.standard.integer(forKey: keySchema) == GazeModel.schema else {
@@ -320,22 +484,41 @@ enum GazeModelStore {
         return GazeModel(wx: x, wy: y, extent: extent)
     }
 
-    static func save(_ model: GazeModel, frames: Int, error: Double) {
+    static func save(_ model: GazeModel, correction: GazeCorrection, frames: Int, error: Double) {
         UserDefaults.standard.set(GazeModel.schema, forKey: keySchema)
         UserDefaults.standard.set(model.wx, forKey: keyX)
         UserDefaults.standard.set(model.wy, forKey: keyY)
         if let data = try? JSONEncoder().encode(model.extent) {
             UserDefaults.standard.set(data, forKey: keyExtent)
         }
+        if let data = try? JSONEncoder().encode(correction) {
+            UserDefaults.standard.set(data, forKey: keyCorrection)
+        }
         UserDefaults.standard.set(frames, forKey: keyN)
         UserDefaults.standard.set(error, forKey: keyError)
     }
 
+    static func loadCorrection() -> GazeCorrection {
+        guard let data = UserDefaults.standard.data(forKey: keyCorrection),
+              let correction = try? JSONDecoder().decode(GazeCorrection.self, from: data) else {
+            return .identity
+        }
+        return correction
+    }
+
     static func clear() {
-        for key in [keySchema, keyX, keyY, keyExtent, keyN, keyError,
+        for key in [keySchema, keyX, keyY, keyExtent, keyN, keyError, keyCorrection,
                     "june.gaze.posture", "june.gaze.biasX", "june.gaze.biasY"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
+    }
+
+    /// Calibration saved by an older schema was fitted with a different mapping
+    /// and cannot be trusted, so it is dropped rather than half-used.
+    static func clearIfStale() {
+        let schema = UserDefaults.standard.integer(forKey: keySchema)
+        guard schema != 0, schema != GazeModel.schema else { return }
+        clear()
     }
 }
 
@@ -368,226 +551,6 @@ struct GazeDebugFrame {
     let openness: Double
 }
 
-/// Carries desktop gaze smoothly to the outermost screen bezel (0.005 / 0.995)
-/// when the user holds gaze steadily in any outer edge band, and releases the
-/// instant gaze moves back toward center. Never runs during calibration.
-struct EdgeReachAssist {
-    private var leftSince: Date?
-    private var rightSince: Date?
-    private var topSince: Date?
-    private var bottomSince: Date?
-    private var lastPoint: CGPoint?
-
-    let zone: CGFloat = 0.22
-    let releaseZone: CGFloat = 0.27
-    let holdDelay: TimeInterval = 0.28
-    let rampDuration: TimeInterval = 0.40
-
-    mutating func reset() {
-        leftSince = nil
-        rightSince = nil
-        topSince = nil
-        bottomSince = nil
-        lastPoint = nil
-    }
-
-    mutating func apply(_ p: CGPoint, now: Date) -> CGPoint {
-        let prev = lastPoint
-        lastPoint = p
-
-        let nx = Self.updateAxis(coord: p.x, prevCoord: prev?.x, isLowEdge: true,
-                                 since: &leftSince, now: now,
-                                 zone: zone, releaseZone: releaseZone,
-                                 holdDelay: holdDelay, rampDuration: rampDuration)
-        let nx2 = (nx == p.x)
-            ? Self.updateAxis(coord: p.x, prevCoord: prev?.x, isLowEdge: false,
-                              since: &rightSince, now: now,
-                              zone: zone, releaseZone: releaseZone,
-                              holdDelay: holdDelay, rampDuration: rampDuration)
-            : nx
-
-        let ny = Self.updateAxis(coord: p.y, prevCoord: prev?.y, isLowEdge: true,
-                                 since: &topSince, now: now,
-                                 zone: zone, releaseZone: releaseZone,
-                                 holdDelay: holdDelay, rampDuration: rampDuration)
-        let ny2 = (ny == p.y)
-            ? Self.updateAxis(coord: p.y, prevCoord: prev?.y, isLowEdge: false,
-                              since: &bottomSince, now: now,
-                              zone: zone, releaseZone: releaseZone,
-                              holdDelay: holdDelay, rampDuration: rampDuration)
-            : ny
-
-        return CGPoint(x: min(1, max(0, nx2)), y: min(1, max(0, ny2)))
-    }
-
-    private static func updateAxis(coord: CGFloat, prevCoord: CGFloat?,
-                                   isLowEdge: Bool, since: inout Date?, now: Date,
-                                   zone: CGFloat, releaseZone: CGFloat,
-                                   holdDelay: TimeInterval, rampDuration: TimeInterval) -> CGFloat {
-        let inZone = isLowEdge ? (coord < zone) : (coord > 1 - zone)
-        let pastRelease = isLowEdge ? (coord > releaseZone) : (coord < 1 - releaseZone)
-        let movedInward = prevCoord.map {
-            isLowEdge ? (coord - $0 > 0.04) : ($0 - coord > 0.04)
-        } ?? false
-
-        if pastRelease || movedInward {
-            since = nil
-            return coord
-        }
-        if inZone {
-            if since == nil { since = now }
-        }
-        guard let start = since else { return coord }
-        let held = now.timeIntervalSince(start)
-        guard held >= holdDelay else { return coord }
-        let t = min(1.0, (held - holdDelay) / rampDuration)
-        let pull = CGFloat(t * t * (3 - 2 * t)) * 0.95
-        let target: CGFloat = isLowEdge ? 0.005 : 0.995
-        return coord + (target - coord) * pull
-    }
-}
-
-/// Detects genuine 1°–2° lid-angle or laptop-position changes on the desktop
-/// without modifying `GazeModel` or calibration math, and runs a short
-/// background recalibration window once the new position settles.
-struct PostureRecalibrator {
-    struct Pose: Equatable {
-        var faceX: Double
-        var faceY: Double
-        var faceWidth: Double
-        var pitch: Double
-    }
-
-    private(set) var offset: CGPoint = .zero
-    private var slow: Pose?
-    private var settled: Pose?
-    private var movingSince: Date?
-    private var recalibrateUntil: Date = .distantPast
-    private var lastNoticeAt: Date = .distantPast
-    private var horizontalMoved = false
-    private var hudVisibleUntil: Date = .distantPast
-
-    private var steadyAnchor: CGPoint?
-    private var steadySince: Date = .distantPast
-    private var fixationMean: CGPoint?
-    private var fixationTicks = 0
-
-    mutating func reset() {
-        offset = .zero
-        slow = nil
-        settled = nil
-        movingSince = nil
-        recalibrateUntil = .distantPast
-        horizontalMoved = false
-        hudVisibleUntil = .distantPast
-        steadyAnchor = nil
-        fixationMean = nil
-        fixationTicks = 0
-    }
-
-    mutating func notifyHUDVisible(at date: Date) {
-        hudVisibleUntil = date.addingTimeInterval(2.0)
-    }
-
-    mutating func feed(pose cur: Pose, rawGaze: CGPoint, now: Date) -> String? {
-        guard cur.faceWidth > 0.04 else { return nil }
-
-        if let prev = slow {
-            let a = 0.035
-            slow = Pose(
-                faceX: prev.faceX + (cur.faceX - prev.faceX) * a,
-                faceY: prev.faceY + (cur.faceY - prev.faceY) * a,
-                faceWidth: prev.faceWidth + (cur.faceWidth - prev.faceWidth) * a,
-                pitch: prev.pitch + (cur.pitch - prev.pitch) * a
-            )
-        } else {
-            slow = cur
-            settled = cur
-            return nil
-        }
-
-        guard let s = slow, let base = settled else { return nil }
-        var notice: String?
-
-        // ~1° lid tilt ≈ 0.015 in normalized faceY on a 55° FOV webcam.
-        let dy = abs(s.faceY - base.faceY)
-        let dx = abs(s.faceX - base.faceX)
-        let dw = abs(s.faceWidth - base.faceWidth)
-        let dp = abs(s.pitch - base.pitch)
-
-        if dy >= 0.015 || dx >= 0.025 || dw >= 0.016 || dp >= 0.030 {
-            if movingSince == nil {
-                movingSince = now
-            } else if now.timeIntervalSince(movingSince!) >= 0.9,
-                      abs(cur.faceY - s.faceY) < 0.014,
-                      abs(cur.faceX - s.faceX) < 0.018 {
-                horizontalMoved = dx >= 0.030
-                settled = s
-                movingSince = nil
-                recalibrateUntil = now.addingTimeInterval(12.0)
-                fixationMean = nil
-                fixationTicks = 0
-                if now.timeIntervalSince(lastNoticeAt) >= 10.0 {
-                    lastNoticeAt = now
-                    notice = "Laptop moved \u{00B7} adjusting gaze"
-                }
-            }
-        } else {
-            movingSince = nil
-        }
-
-        // Only adapt during the 12s window right after a genuine lid/laptop shift
-        // (never drifts during normal stationary reading/browsing).
-        guard now < recalibrateUntil else { return notice }
-
-        let pt = CGPoint(x: rawGaze.x + offset.x, y: rawGaze.y + offset.y)
-        if let anchor = steadyAnchor, hypot(pt.x - anchor.x, pt.y - anchor.y) <= 0.045 {
-            steadyAnchor = CGPoint(x: anchor.x * 0.8 + pt.x * 0.2,
-                                   y: anchor.y * 0.8 + pt.y * 0.2)
-        } else {
-            steadyAnchor = pt
-            steadySince = now
-            return notice
-        }
-        guard now.timeIntervalSince(steadySince) >= 0.35 else { return notice }
-
-        // If user glances at the top-center HUD notification, snap cleanly to it.
-        if now < hudVisibleUntil,
-           pt.x >= 0.25, pt.x <= 0.75, pt.y <= 0.36 {
-            offset.y = min(0.20, max(-0.20, offset.y + (0.04 - pt.y) * 0.22))
-            if horizontalMoved {
-                offset.x = min(0.10, max(-0.10, offset.x + (0.50 - pt.x) * 0.14))
-            }
-            return notice
-        }
-
-        guard pt.x >= 0.08, pt.x <= 0.92, pt.y >= 0.02, pt.y <= 0.96 else { return notice }
-        if let fm = fixationMean {
-            fixationMean = CGPoint(x: fm.x + (pt.x - fm.x) * 0.07,
-                                   y: fm.y + (pt.y - fm.y) * 0.07)
-        } else {
-            fixationMean = pt
-        }
-        fixationTicks += 1
-        guard fixationTicks % 10 == 0, let fm = fixationMean else { return notice }
-
-        offset.y = min(0.20, max(-0.20, offset.y + (0.48 - fm.y) * 0.20))
-        if horizontalMoved {
-            offset.x = min(0.10, max(-0.10, offset.x + (0.50 - fm.x) * 0.12))
-        }
-        return notice
-    }
-
-    mutating func reinforce(target: CGPoint, rawGaze: CGPoint) {
-        let cur = CGPoint(x: rawGaze.x + offset.x, y: rawGaze.y + offset.y)
-        let dx = target.x - cur.x
-        let dy = target.y - cur.y
-        guard hypot(dx, dy) <= 0.18 else { return }
-        offset.x = min(0.10, max(-0.10, offset.x + dx * 0.18))
-        offset.y = min(0.20, max(-0.20, offset.y + dy * 0.18))
-    }
-}
-
 // MARK: - Tracker
 
 /// Low-resolution camera frames in, a coarse screen point out. Frames are
@@ -601,16 +564,38 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     /// live counter on the canvas, so a silent failure is visible.
     var onCounters: ((Int, Int, Int) -> Void)?
     var onDebug: ((GazeDebugFrame) -> Void)?
-    var onPostureAdjusted: ((String) -> Void)?
-    /// Reports which screen corner (0=TL, 1=TR, 2=BR, 3=BL) the raw eye
-    /// movement is currently pointing toward during Test 1 corner-tracing.
-    var onRawCorner: ((Int?) -> Void)?
+    /// Raw pupil-in-eye coordinates for the calibration controller, so it can
+    /// tell "the eyes are at their physical limit" from "the mapping is short".
+    var onRawPupil: ((CGPoint) -> Void)?
+    /// Fires once the centre pupil anchor is known.
+    var onCenterAnchor: ((CGPoint) -> Void)?
     var captureDebugFrames = GazeDebugFrame.defaultVisible
 
-    private var edgeAssist = EdgeReachAssist()
-    private var postureRecal = PostureRecalibrator()
+    /// Live calibration correction learned from the targets themselves.
+    private var correction = GazeCorrection.identity
+    /// Pupil→screen mapping supervised by the confirmed calibration rings.
+    private var supervised: GazeExtent?
+    /// Every confirmed ring, so the mapping can be refitted from scratch.
+    private var supervisedPairs: [GazeExtent.Pair] = []
+    /// Explicit, user-triggered nudge ("recenter gaze"). Never drifts.
+    private var manualOffset: CGPoint = .zero
     private var lastRawPoint: CGPoint?
     private var lastRawAt: Date = .distantPast
+    private var lastPupil: CGPoint?
+    private var pupilMinX = Double.greatestFiniteMagnitude
+    private var pupilMaxX = -Double.greatestFiniteMagnitude
+    private var pupilMinY = Double.greatestFiniteMagnitude
+    private var pupilMaxY = -Double.greatestFiniteMagnitude
+    /// The furthest the eyes have ever travelled from the centre, in pupil
+    /// units.
+    private var pupilMaxRadius = 0.0
+    /// The pupil offset from the centre, and the furthest the eyes have ever
+    /// travelled on each axis. Together they say "the eyes are at their
+    /// physical limit" — the limit is an ellipse, because the eye rotates on
+    /// two axes independently.
+    private var saturatedOffset: CGPoint = .zero
+    private var saturatedMaxX = 0.0
+    private var saturatedMaxY = 0.0
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
@@ -618,9 +603,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var model: GazeModel?
     private var fitted = false
     private var samples: [GazeSample] = []
-    private var rollSamples: [GazeSample] = []
     private var collecting = false
-    private var rollingEnvelope = false
     private var streaming = false
     private var centerAnchor: (Double, Double)?
     private var liveExtent: GazeExtent?
@@ -630,7 +613,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var recentFeatures: [[Double]] = []
     private var burstRemaining = 0
     private var burstTarget = CGPoint(x: 0.5, y: 0.5)
-    private var burstCompletion: ((Int) -> Void)?
+    /// Whether the burst frames may be labelled with the target. False when
+    /// the eyes were demonstrably not pointing at it.
+    private var burstRecord = true
+    private var burstCompletion: ((Int, Bool) -> Void)?
     private var frames = 0
     private var seenWindow = 0
     private var faceWindow = 0
@@ -642,6 +628,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
     override init() {
         model = GazeModelStore.load()
+        correction = GazeModelStore.loadCorrection()
         fitted = model != nil
         super.init()
     }
@@ -649,34 +636,29 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     func reloadModel() {
         queue.async {
             self.model = GazeModelStore.load()
+            self.correction = GazeModelStore.loadCorrection()
             self.fitted = self.model != nil
             self.smoothed = nil
             self.recent.removeAll()
-            self.edgeAssist.reset()
-            self.postureRecal.reset()
+            self.manualOffset = .zero
         }
     }
 
-    func reinforceTarget(_ screenTarget: CGPoint) {
-        queue.async { [weak self] in
-            guard let self, self.fitted, !self.collecting,
-                  let raw = self.lastRawPoint,
-                  Date().timeIntervalSince(self.lastRawAt) < 0.9 else { return }
-            self.postureRecal.reinforce(target: screenTarget, rawGaze: raw)
-        }
-    }
+    /// Pure new-base-v3 has no implicit re-anchoring: the gaze point is only
+    /// ever moved by an explicit command or by the calibration targets.
+    func reinforceTarget(_ screenTarget: CGPoint) {}
 
-    func notifyHUDVisible(at date: Date = Date()) {
-        queue.async {
-            self.postureRecal.notifyHUDVisible(at: date)
-        }
-    }
+    func notifyHUDVisible(at date: Date = Date()) {}
 
+    /// "recenter gaze" — one explicit nudge so the point you are looking at
+    /// becomes the requested target. Deliberately a single action, never a
+    /// background drift loop.
     func recenterToPoint(_ target: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> Bool {
         queue.sync {
             guard fitted, !collecting, let raw = lastRawPoint,
                   Date().timeIntervalSince(lastRawAt) < 1.2 else { return false }
-            postureRecal.reinforce(target: target, rawGaze: raw)
+            manualOffset = CGPoint(x: min(0.12, max(-0.12, target.x - raw.x)),
+                                   y: min(0.12, max(-0.12, target.y - raw.y)))
             return true
         }
     }
@@ -761,12 +743,19 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     func beginCollecting() {
         queue.async {
             self.samples.removeAll(keepingCapacity: true)
-            self.rollSamples.removeAll(keepingCapacity: true)
             self.collecting = true
-            self.rollingEnvelope = false
             self.streaming = false
             self.centerAnchor = nil
             self.liveExtent = nil
+            self.supervised = nil
+            self.supervisedPairs.removeAll(keepingCapacity: true)
+            self.correction = GazeCorrection.identity
+            self.manualOffset = .zero
+            self.pupilMinX = Double.greatestFiniteMagnitude
+            self.pupilMaxX = -Double.greatestFiniteMagnitude
+            self.pupilMinY = Double.greatestFiniteMagnitude
+            self.pupilMaxY = -Double.greatestFiniteMagnitude
+            self.pupilMaxRadius = 0
             self.burstRemaining = 0
             self.burstCompletion = nil
             self.model = nil
@@ -783,29 +772,6 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             let mx = slice.map { $0[1] }.reduce(0, +) / Double(slice.count)
             let my = slice.map { $0[2] }.reduce(0, +) / Double(slice.count)
             self.centerAnchor = (mx, my)
-        }
-    }
-
-    func setRollingEnvelope(_ enabled: Bool) {
-        queue.async {
-            self.rollingEnvelope = enabled
-            if enabled {
-                self.rollSamples.removeAll(keepingCapacity: true)
-            } else if !self.rollSamples.isEmpty {
-                let raw = GazeExtent.estimate(from: self.rollSamples, center: self.centerAnchor)
-                // Restore new-base-v2 (7cdbc0e) horizontal/vertical extent scaling so
-                // Left & Right reach equally to the sides.
-                let leftSpan = max(0.03, raw.maxX - raw.centerX)
-                let rightSpan = max(0.03, raw.centerX - raw.minX)
-                let horiz = min(leftSpan, rightSpan) * 0.68
-                let up = max(0.025, (raw.centerY - raw.minY) * 0.72)
-                let down = max(0.025, (raw.maxY - raw.centerY) * 0.72)
-                self.liveExtent = GazeExtent(
-                    centerX: raw.centerX, centerY: raw.centerY,
-                    minX: raw.centerX - horiz, maxX: raw.centerX + horiz,
-                    minY: raw.centerY - up, maxY: raw.centerY + down
-                )
-            }
         }
     }
 
@@ -827,30 +793,61 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
     /// Captures ~10 stationary frames around an Enter press (the last 6 valid
     /// frames already holding steady on the dot + 4 fresh frames right after).
+    ///
+    /// The sample is only labelled with the target when the eyes were actually
+    /// pointing that way. A forced capture of a corner the user never reached
+    /// used to poison the model — it taught "centre pupil = bottom-left corner"
+    /// and dragged the gaze into that corner forever after.
     func captureTarget(_ point: CGPoint,
                        isCenter: Bool = false,
-                       completion: @escaping (Int) -> Void) {
+                       completion: @escaping (Int, Bool) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
             self.collecting = true
             self.guide = point
             let startIdx = self.samples.count
-            let prior = self.recentFeatures.suffix(6)
-            for f in prior {
-                self.samples.append(GazeSample(features: f, x: Double(point.x), y: Double(point.y)))
+
+            let prior = Array(self.recentFeatures.suffix(6))
+            let meanPupil = prior.isEmpty ? nil : CGPoint(
+                x: prior.map { $0[1] }.reduce(0, +) / Double(prior.count),
+                y: prior.map { $0[2] }.reduce(0, +) / Double(prior.count))
+            let plausible = self.isPlausible(target: point, pupil: meanPupil)
+            self.burstRecord = plausible
+
+            if plausible {
+                for f in prior {
+                    self.samples.append(GazeSample(features: f, x: Double(point.x), y: Double(point.y)))
+                }
             }
+
             self.burstTarget = point
             self.burstRemaining = 4
-            self.burstCompletion = { [weak self] total in
-                if isCenter, let self {
+            self.burstCompletion = { [weak self] total, _ in
+                guard let self else { return }
+                if isCenter, plausible {
                     let slice = self.samples.dropFirst(startIdx)
                     if !slice.isEmpty {
                         let mx = slice.map { $0.features[1] }.reduce(0, +) / Double(slice.count)
                         let my = slice.map { $0.features[2] }.reduce(0, +) / Double(slice.count)
                         self.centerAnchor = (mx, my)
+                        // Start the supervised mapping at the measured centre so
+                        // the dot is not offset by a guess.
+                        if self.supervised == nil {
+                            self.supervised = GazeExtent(centerX: mx, centerY: my,
+                                                         minX: mx - 0.20, maxX: mx + 0.20,
+                                                         minY: my - 0.16, maxY: my + 0.16)
+                        }
+                        self.liveExtent = self.supervised
+                        let anchor = CGPoint(x: mx, y: my)
+                        DispatchQueue.main.async { self.onCenterAnchor?(anchor) }
                     }
                 }
-                completion(total)
+                // Every confirmed ring teaches the mapping where that pupil
+                // position points on screen, so the next ring is reachable.
+                if plausible, let pupil = meanPupil {
+                    self.learnSupervised(target: point, pupil: pupil)
+                }
+                completion(total, plausible)
             }
 
             // Safety valve: don't stall if eyes blinked right after Enter.
@@ -860,9 +857,111 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 self.burstCompletion = nil
                 self.maybeProvisionalFit()
                 let total = self.samples.count
-                DispatchQueue.main.async { done(total) }
+                DispatchQueue.main.async { done(total, plausible) }
             }
         }
+    }
+
+    /// The angle between where the eyes are pointing and where the ring is.
+    ///
+    /// `offset` is the pupil offset from the centre anchor. The camera is
+    /// unmirrored, so screen-left is a larger pupil x and screen-up is a
+    /// smaller pupil y. `nil` for the centre ring, which has no direction.
+    static func lookAngle(target: CGPoint, offset: CGPoint) -> Double? {
+        let tdx = -(target.x - 0.5)
+        let tdy = target.y - 0.5
+        let targetLength = hypot(tdx, tdy)
+        guard targetLength > 0.02 else { return nil }
+        let length = hypot(offset.x, offset.y)
+        guard length > 0 else { return nil }
+        let cosine = (tdx * offset.x + tdy * offset.y) / (targetLength * length)
+        return Foundation.acos(min(1, max(-1, cosine)))
+    }
+
+    /// Is the eye actually pointing at this target?
+    ///
+    /// The check is the *angle* between where the eyes are pointing and where
+    /// the ring is, because a ring must not be labelled from a look aimed at
+    /// its neighbour (looking at the top-right corner must never be recorded
+    /// as an East sample).
+    private func isPlausible(target: CGPoint, pupil: CGPoint?) -> Bool {
+        guard let pupil, let center = centerAnchor else { return true }
+        let dx = pupil.x - center.0
+        let dy = pupil.y - center.1
+
+        // Where the ring is, as a direction from the centre of the screen.
+        let tdx = -(target.x - 0.5)
+        let tdy = target.y - 0.5
+        let targetLength = hypot(tdx, tdy)
+        guard targetLength > 0.02 else { return true }   // the centre ring
+        let length = hypot(dx, dy)
+        // The look has to have moved enough to tell where it points. The bar
+        // scales with how far this user's eyes travel, so a ring just off the
+        // centre is still checkable for a short-travel user.
+        guard length > max(0.002, pupilMaxRadius * 0.08) else { return false }
+
+        guard let angle = Self.lookAngle(target: target,
+                                         offset: CGPoint(x: dx, y: dy)) else {
+            return true
+        }
+        // A ring on an axis is the easiest to confuse with its neighbour.
+        let onAxis = abs(target.x - 0.5) < 0.06 || abs(target.y - 0.5) < 0.06
+        return angle <= (onAxis ? 0.52 : 0.70)          // 30° / 40°
+    }
+
+    /// Folds a confirmed target into the live pupil→screen mapping.
+    private func learnSupervised(target: CGPoint, pupil: CGPoint) {
+        supervisedPairs.append(GazeExtent.Pair(target: target, pupil: pupil))
+        let center = centerAnchor.map { CGPoint(x: $0.0, y: $0.1) } ?? CGPoint(x: 0.5, y: 0.5)
+        let ext = GazeExtent.fit(supervisedPairs, center: center)
+        supervised = ext
+        liveExtent = ext
+    }
+
+    /// True when the eyes have gone as far as they physically can in the
+    /// direction of `target` — the ring can never be hit by eye travel alone,
+    /// so this is the "I really am looking there" signal.
+    ///
+    /// The eye rotates on two axes independently, so the limit is an *ellipse*:
+    /// the pupil is at the edge of its travel in x and/or in y. The look also
+    /// has to point at the ring, so a look at the top-right corner never
+    /// counts as "East".
+    func isSaturated(toward target: CGPoint) -> Bool {
+        // Only the edge rings need this. The interior rings are reached by the
+        // dot itself, so the user has to land on them exactly.
+        guard abs(target.x - 0.5) > 0.40 || abs(target.y - 0.5) > 0.40 else { return false }
+
+        let dx = saturatedOffset.x
+        let dy = saturatedOffset.y
+        let radius = hypot(dx, dy)
+        guard radius > 0.006 else { return false }
+
+        // The look has to point at the ring, not at its neighbour.
+        if let angle = Self.lookAngle(target: target, offset: saturatedOffset) {
+            guard angle <= 0.70 else { return false }       // 40°
+        }
+
+        // And the eyes have to be at the edge of their travel in that
+        // direction, measured per axis.
+        let ex = dx / max(0.008, saturatedMaxX)
+        let ey = dy / max(0.008, saturatedMaxY)
+        return ex * ex + ey * ey >= 0.64
+    }
+
+    /// Recomputed on the camera queue so the UI thread never waits on it.
+    private func updateSaturation() {
+        guard let pupil = lastPupil, let center = centerAnchor else {
+            saturatedOffset = .zero
+            saturatedMaxX = 0
+            saturatedMaxY = 0
+            return
+        }
+        let dx = pupil.x - center.0
+        let dy = pupil.y - center.1
+        pupilMaxRadius = max(pupilMaxRadius, hypot(dx, dy))
+        saturatedMaxX = max(saturatedMaxX, abs(dx))
+        saturatedMaxY = max(saturatedMaxY, abs(dy))
+        saturatedOffset = CGPoint(x: dx, y: dy)
     }
 
     private func maybeProvisionalFit() {
@@ -888,13 +987,19 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             guard let fit = GazeModel.fit(samples, extent: ext) else {
                 return (samples.count, 1, false)
             }
+            // Calibration truth: learn the residual shape from the targets so
+            // the corners the user actually looked at are the corners they get.
+            let correction = GazeCorrection.fit(samples: samples, model: fit.model)
+            let rms = GazeCorrection.rms(samples: samples, model: fit.model, correction: correction)
             model = fit.model
-            let ok = fit.rms <= 0.16
+            self.correction = correction
+            let ok = rms <= 0.16
             fitted = ok
             if ok {
-                GazeModelStore.save(fit.model, frames: samples.count, error: fit.rms)
+                GazeModelStore.save(fit.model, correction: correction,
+                                    frames: samples.count, error: rms)
             }
-            return (samples.count, fit.rms, ok)
+            return (samples.count, rms, ok)
         }
     }
 
@@ -938,51 +1043,10 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             DispatchQueue.main.async { self.onGaze?(nil, false, true) }
             return
         }
-        let pose = faces.first.map {
-            PostureRecalibrator.Pose(
-                faceX: Double($0.boundingBox.midX),
-                faceY: Double($0.boundingBox.midY),
-                faceWidth: Double($0.boundingBox.width),
-                pitch: $0.pitch?.doubleValue ?? 0
-            )
-        }
 
         frames += 1
         recentFeatures.append(features)
         if recentFeatures.count > 8 { recentFeatures.removeFirst(recentFeatures.count - 8) }
-
-        if rollingEnvelope {
-            rollSamples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
-            if rollSamples.count >= 24, rollSamples.count % 10 == 0 {
-                let rawExt = GazeExtent.estimate(from: rollSamples, center: centerAnchor)
-                let l = max(0.055, rawExt.maxX - rawExt.centerX)
-                let r = max(0.055, rawExt.centerX - rawExt.minX)
-                let h = min(l, r) * 0.78
-                let u = max(0.030, (rawExt.centerY - rawExt.minY) * 0.78)
-                let d = max(0.030, (rawExt.maxY - rawExt.centerY) * 0.78)
-                liveExtent = GazeExtent(
-                    centerX: rawExt.centerX, centerY: rawExt.centerY,
-                    minX: rawExt.centerX - h, maxX: rawExt.centerX + h,
-                    minY: rawExt.centerY - u, maxY: rawExt.centerY + d
-                )
-            }
-            let (cx, cy) = centerAnchor ?? (0.5, 0.5)
-            // Unmirrored camera: mx > cx = looking Left; my < cy = looking Up.
-            let dxScreen = cx - features[1]   // negative = left, positive = right
-            let dyScreen = features[2] - cy   // negative = up, positive = down
-            let corner: Int?
-            if abs(dxScreen) >= 0.022 && abs(dyScreen) >= 0.014 {
-                if dxScreen < 0 && dyScreen < 0 { corner = 0 }       // Top-Left
-                else if dxScreen > 0 && dyScreen < 0 { corner = 1 }  // Top-Right
-                else if dxScreen > 0 && dyScreen > 0 { corner = 2 }  // Bottom-Right
-                else { corner = 3 }                                  // Bottom-Left
-            } else {
-                corner = nil
-            }
-            if onRawCorner != nil {
-                DispatchQueue.main.async { self.onRawCorner?(corner) }
-            }
-        }
 
         if streaming {
             samples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
@@ -992,39 +1056,51 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
 
         if burstRemaining > 0 {
-            samples.append(GazeSample(features: features,
-                                      x: Double(burstTarget.x),
-                                      y: Double(burstTarget.y)))
+            if burstRecord {
+                samples.append(GazeSample(features: features,
+                                          x: Double(burstTarget.x),
+                                          y: Double(burstTarget.y)))
+            }
             burstRemaining -= 1
             if burstRemaining == 0, let done = burstCompletion {
                 burstCompletion = nil
                 maybeProvisionalFit()
                 let total = samples.count
-                DispatchQueue.main.async { done(total) }
+                DispatchQueue.main.async { done(total, true) }
             }
         }
 
-        // Pure new-base-v2 (7cdbc0e) gaze mapping straight away, plus desktop
-        // 1°-2° lid/laptop-move background offset + 4-side bezel edge reach.
+        // Raw pupil tracking: the calibration controller needs to know when the
+        // eyes have reached their physical limit in a direction.
+        let pupil = CGPoint(x: features[1], y: features[2])
+        lastPupil = pupil
+        pupilMinX = min(pupilMinX, pupil.x)
+        pupilMaxX = max(pupilMaxX, pupil.x)
+        pupilMinY = min(pupilMinY, pupil.y)
+        pupilMaxY = max(pupilMaxY, pupil.y)
+        if let onRawPupil {
+            DispatchQueue.main.async { onRawPupil(pupil) }
+        }
+        updateSaturation()
+
+        // Pure new-base-v3 gaze mapping. While calibrating, the mapping is the
+        // one supervised by the rings already confirmed, so every ring is
+        // reachable; afterwards it is the fitted model plus the calibration
+        // truth correction.
         let provisional = !fitted
-        let baseRaw = model?.point(features) ?? Self.rough(features, extent: liveExtent ?? .default)
-        lastRawPoint = baseRaw
+        var raw: CGPoint
+        if collecting {
+            raw = Self.rough(features, extent: supervised ?? liveExtent ?? .default)
+        } else if let model, let predicted = model.point(features) {
+            raw = correction.apply(predicted)
+            raw = CGPoint(x: raw.x + manualOffset.x, y: raw.y + manualOffset.y)
+        } else {
+            raw = Self.rough(features, extent: liveExtent ?? .default)
+        }
+        lastRawPoint = raw
         lastRawAt = now
 
-        var raw = baseRaw
-        if fitted && !collecting {
-            if let pose, let notice = postureRecal.feed(pose: pose, rawGaze: baseRaw, now: now) {
-                DispatchQueue.main.async { self.onPostureAdjusted?(notice) }
-            }
-            raw = CGPoint(
-                x: min(1, max(0, baseRaw.x + postureRecal.offset.x)),
-                y: min(1, max(0, baseRaw.y + postureRecal.offset.y))
-            )
-        }
-        var point = smooth(raw)
-        if fitted && !collecting {
-            point = edgeAssist.apply(point, now: now)
-        }
+        let point = smooth(raw)
 
         if debug, frames % 30 == 0 {
             let f = features.prefix(10).map { String(format: "%.2f", $0) }

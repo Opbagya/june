@@ -4,9 +4,11 @@ A local, hands-free layer for macOS. Speak, glance, and the Mac does the rest.
 
 No account, no cloud, no recordings. One small menu-bar process.
 
-> Status: `0.30` — voice control, tabs, windows, menus, system values, dictation
+> Status: `0.31` — voice control, tabs, windows, menus, system values, dictation
 > and eye-tracked pointing are working. Gaze moves a small dot; `open`, `okay`,
-> `click` and `right click` act exactly where you are looking.
+> `click` and `right click` act exactly where you are looking. Gaze accuracy is
+> back to the pure `new-base-v3` baseline, with supervised calibration so the
+> corners are actually reachable.
 
 ## Run it
 
@@ -87,15 +89,21 @@ JUNE tracks only the text it typed itself. It never reads the field back.
 
 ## Calibration
 
-The eye-tracking setup is a full-screen white canvas with **two tests**
-(all stored locally on your Mac, never uploaded):
+The eye-tracking setup is a full-screen white canvas with **one test** of
+**20 gaze-verified targets** (all stored locally on your Mac, never uploaded):
 
-1. **Test 1 of 2 — 4-corner screen rounds (5×)** — press Enter after reading, hold steady for Center lock, then look along all 4 corners of your MacBook screen (Top-Left → Top-Right → Bottom-Right → Bottom-Left). Each round (`0/5 → 5/5`) only counts once your eyes actually visit all 4 corners.
-2. **Test 2 of 2 — 20 gaze-verified targets** — press Enter when ready, then look at 9 outer/center targets followed by 11 targets across all 4 quarters of the screen. Each circle turns pine green once your gaze reaches it.
+- **The centre first**, then the 8 compass edges and corners (Top-Center →
+  Top-Right → Right → Bottom-Right → Bottom-Center → Bottom-Left → Left →
+  Top-Left), then 11 targets across all 4 quarters of the screen.
+- Each circle turns pine green once your gaze reaches it. If a corner is
+  beyond what your eyes can do, it still counts when you are looking as far as
+  you can that way — you never get stuck on one ring.
 
-Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar), automatically carrying gaze to any of the 4 screen bezels (`EdgeReachAssist`) and adapting in the background when the lid angle or laptop position changes (`PostureRecalibrator`).
+Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). The mapping is the pure `new-base-v3` baseline: no hidden edge-pull, no background posture drift. Say **recenter gaze** for a single, explicit nudge if you have moved the laptop.
 
-The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head, with sustained bezel edge-reach assist when holding gaze near any of the 4 sides and tracking down to 0.045 eye openness for squinted lids). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused. Total persisted calibration state is ~1.5 KB in local `UserDefaults`.
+The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head, tracking down to 0.045 eye openness for squinted lids). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused. Total persisted calibration state is ~1.5 KB in local `UserDefaults`.
+
+Calibration itself is supervised: every ring you confirm teaches the tracker where that pupil position points on screen, so a short eye-travel reaches the real corner instead of stopping halfway. When your eyes are already at their physical limit toward a ring, the ring counts as reached. A ring is only recorded when your eyes were actually pointing at it — a look at the top-right corner is never filed as an East sample — so a forced confirm can never teach the model the wrong corner. After the run, a fixed **calibration truth correction** (one global shift plus a gain per direction) removes the shrinkage a ridge fit leaves at the edges.
 
 Camera frames are read in place at 1080p (when supported, ~18 fps) and dropped.
 Nothing is copied out, encoded, written or sent. `JUNE_GAZE_PRESET=720` or

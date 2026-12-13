@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var onboarding: OnboardingWindowController?
     private var calibration: CalibrationController?
+    private var cameraPreview: CameraPreviewPanel?
     private var earlyWork: DispatchWorkItem?
     private var earlyActed: (normalized: String, at: Date)?
 
@@ -107,7 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startGazeIfReady() {
-        let needGaze = GazeModelStore.exists && session.showGazeDot
+        // The preview is a live camera view, so it needs the camera even when
+        // the gaze dot is off or no calibration is stored yet.
+        let needGaze = (GazeModelStore.exists && session.showGazeDot)
+            || cameraPreview?.isVisible == true
         guard state.running, state.camera == .granted, needGaze else {
             stopGaze()
             return
@@ -123,11 +127,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 self.session.gazeDot.hide()
             }
+            self.cameraPreview?.setGaze(point, found: found)
         }
 
-        session.gaze.onPostureAdjusted = { [weak self] message in
-            guard let self, self.state.running else { return }
-            self.session.say(message, style: .info, hold: 1.6)
+        session.gaze.onCounters = { [weak self] _, eyes, total in
+            self?.cameraPreview?.setStats(String(format: "%.0f/s  \u{00B7}  eyes %.0f/s",
+                                                 Double(total) * 2, Double(eyes) * 2))
+        }
+
+        if cameraPreview != nil {
+            session.gaze.captureDebugFrames = true
+            session.gaze.onDebug = { [weak self] snapshot in
+                self?.cameraPreview?.setFrame(snapshot)
+            }
         }
 
         session.gaze.start()
@@ -136,7 +148,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func stopGaze() {
         session.gaze.stop()
         session.gaze.onGaze = nil
-        session.gaze.onPostureAdjusted = nil
         session.lastGaze = nil
         session.gazeDot.hide()
     }
@@ -157,6 +168,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = CalibrationController()
         calibration = controller
 
+        // The calibration window covers the screen, so the preview has to sit
+        // above it while a test is running.
+        controller.onPreviewFrame = { [weak self] snapshot in
+            self?.cameraPreview?.setFrame(snapshot)
+        }
+        controller.onPreviewGaze = { [weak self] point, found in
+            self?.cameraPreview?.setGaze(point, found: found)
+        }
+        controller.onPreviewStats = { [weak self] text in
+            self?.cameraPreview?.setStats(text)
+        }
+        cameraPreview?.setOverlayLevel(true)
+
         controller.present(
             parent: onboarding?.window,
             onFinish: { [weak self] frames, rms in
@@ -165,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.state.calibrationPoints = frames
                 self.state.calibrationError = rms
                 self.calibration = nil
+                self.cameraPreview?.setOverlayLevel(false)
                 self.startGazeIfReady()
                 let percent = Int((rms * 100).rounded())
                 self.session.say("Calibrated \u{00B7} \(percent)% error", style: .success, hold: 2)
@@ -172,12 +197,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onCancel: { [weak self] in
                 self?.calibration = nil
+                self?.cameraPreview?.setOverlayLevel(false)
                 self?.startGazeIfReady()
                 self?.showSetup()
             },
             onError: { [weak self] message in
                 guard let self else { return }
                 self.calibration = nil
+                self.cameraPreview?.setOverlayLevel(false)
                 self.startGazeIfReady()
                 self.session.say(message, style: .error, hold: 4)
                 self.showSetup()
@@ -285,11 +312,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let arrived = Date()
+        // Pure new-base-v3 has no implicit re-anchoring after an action; the
+        // gaze only moves by what the user asked for.
         let outcome = session.actions.perform(intent)
         let done = Date()
-        if outcome.ok, let anchor = outcome.anchor {
-            session.gaze.reinforceTarget(anchor)
-        }
 
         var detail: String?
         if session.showLatency {
@@ -470,6 +496,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(stopItem)
         }
 
+        let previewItem = NSMenuItem(title: "Camera Preview",
+                                     action: #selector(toggleCameraPreview), keyEquivalent: "")
+        previewItem.target = self
+        previewItem.state = (cameraPreview?.isVisible == true) ? .on : .off
+        menu.addItem(previewItem)
+
         menu.addItem(.separator())
 
         let ax = NSMenuItem(title: "Accessibility Settings\u{2026}",
@@ -523,6 +555,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !session.dictating { session.dictation.reset() }
         session.say(session.dictating ? "Dictating" : "Listening for commands",
                     style: .success, hold: 1.4)
+        updateStatusItem()
+    }
+
+    @objc private func toggleCameraPreview() {
+        if let cameraPreview, cameraPreview.isVisible {
+            cameraPreview.orderOut(nil)
+            if calibration == nil {
+                session.gaze.onDebug = nil
+                session.gaze.captureDebugFrames = GazeDebugFrame.defaultVisible
+                startGazeIfReady()
+            }
+        } else {
+            if cameraPreview == nil {
+                let panel = CameraPreviewPanel()
+                panel.onClose = { [weak self] in
+                    guard let self else { return }
+                    self.cameraPreview?.orderOut(nil)
+                    self.session.gaze.onDebug = nil
+                    self.session.gaze.captureDebugFrames = GazeDebugFrame.defaultVisible
+                    if self.calibration == nil { self.startGazeIfReady() }
+                    self.updateStatusItem()
+                }
+                cameraPreview = panel
+            }
+            cameraPreview?.showPanel()
+            if calibration != nil {
+                // The calibration run owns the camera and feeds the panel
+                // through its own forwarders; don't touch session.gaze here.
+                cameraPreview?.setOverlayLevel(true)
+            } else {
+                session.gaze.captureDebugFrames = true
+                session.gaze.onDebug = { [weak self] snapshot in
+                    self?.cameraPreview?.setFrame(snapshot)
+                }
+                // Starts the camera just for the preview when the gaze dot is
+                // off or there is no stored model yet.
+                startGazeIfReady()
+                if session.gaze.running, let point = session.lastGaze {
+                    cameraPreview?.setGaze(point, found: true)
+                }
+            }
+        }
         updateStatusItem()
     }
 

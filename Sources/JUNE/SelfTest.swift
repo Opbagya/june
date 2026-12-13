@@ -272,8 +272,20 @@ enum SelfTest {
             return (mx, my)
         }
 
-        var samples: [GazeSample] = []
+        // One test only: the 20 targets, starting with the centre.
         let targets = CalibrationPath.buildTwentyTargets()
+        check("test has 20 targets", targets.count == 20)
+        check("test starts on the centre", targets.first?.name == "Center")
+        check("test has 9 anchor targets first",
+              CalibrationPath.targets.count == 9)
+        check("centre is among the anchors",
+              CalibrationPath.targets.contains { $0.name == "Center" })
+        check("anchors cover all 4 corners",
+              [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]].allSatisfy { c in
+                  CalibrationPath.targets.contains { abs(Double($0.point.x) - c[0]) < 0.001 && abs(Double($0.point.y) - c[1]) < 0.001 }
+              })
+
+        var samples: [GazeSample] = []
         for t in targets {
             let (mx, my) = rawForTarget(t.point)
             for _ in 0..<6 {
@@ -281,7 +293,6 @@ enum SelfTest {
                                           x: Double(t.point.x), y: Double(t.point.y)))
             }
         }
-        check("test 2 has 20 targets across edges and 4 quarters", targets.count == 20)
 
         guard let fit = GazeModel.fit(samples, extent: extent) else {
             fail("fit returns a model")
@@ -311,9 +322,40 @@ enum SelfTest {
 
         check("eye-only features (no head pose)",
               GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 57)
-        check("old models are refused", GazeModel.schema == 6)
+        check("old models are refused", GazeModel.schema == 7)
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(20))) == nil)
+
+        // A real eye rotates by an *angle*, so the pupil travel to a corner is
+        // not twice the travel to an edge. A ridge fit over that geometry
+        // shrinks at the corners, and the calibration truth correction is
+        // what puts them back.
+        func angularPupil(_ p: CGPoint) -> (Double, Double) {
+            let dx = Double(p.x) - 0.5
+            let dy = Double(p.y) - 0.5
+            let r = max(1e-6, (dx * dx + dy * dy).squareRoot())
+            return (0.50 - 0.10 * dx / r, 0.50 + 0.10 * dy / r)
+        }
+        var angularSamples: [GazeSample] = []
+        for t in CalibrationPath.targets {
+            let (mx, my) = angularPupil(t.point)
+            for _ in 0..<8 {
+                angularSamples.append(GazeSample(features: feature(mx, my),
+                                                 x: Double(t.point.x), y: Double(t.point.y)))
+            }
+        }
+        if let angularFit = GazeModel.fit(angularSamples),
+           let northWest = angularFit.model.point(feature(angularPupil(CGPoint(x: 0.05, y: 0.05)).0,
+                                                          angularPupil(CGPoint(x: 0.05, y: 0.05)).1)) {
+            let correction = GazeCorrection.fit(samples: angularSamples, model: angularFit.model)
+            let fixed = correction.apply(northWest)
+            let before = hypot(northWest.x - 0.05, northWest.y - 0.05)
+            let after = hypot(fixed.x - 0.05, fixed.y - 0.05)
+            check("correction pulls a shrunken corner back", after < before)
+            check("corrected corner lands near the corner", after < 0.10)
+        } else {
+            fail("angular eye fit")
+        }
 
         gazePixels()
 
@@ -325,29 +367,65 @@ enum SelfTest {
         check("rough dot: looking up moves it up", up.y < centre.y - 0.05)
         check("rough dot: gaze right moves it right", right.x > centre.x + 0.05)
 
-        var assist = EdgeReachAssist()
-        let tBase = Date()
-        _ = assist.apply(CGPoint(x: 0.14, y: 0.50), now: tBase)
-        let pushedLeft = assist.apply(CGPoint(x: 0.14, y: 0.50), now: tBase.addingTimeInterval(0.85))
-        check("edge-reach carries sustained left gaze to outer bezel", pushedLeft.x < 0.02)
-        let returned = assist.apply(CGPoint(x: 0.32, y: 0.50), now: tBase.addingTimeInterval(0.92))
-        check("edge-reach releases immediately when looking back center", returned.x > 0.30)
+        // The supervised mapping: a confirmed ring tells the tracker where that
+        // pupil position points, so a short-travel user can still reach the
+        // corner instead of being stuck with a dot that stops halfway.
+        //
+        // This user only travels 0.10 of the assumed 0.20 to the left.
+        let leftPupil = CGPoint(x: 0.60, y: 0.50)
+        let supervised = GazeExtent.fit(
+            [GazeExtent.Pair(target: CGPoint(x: 0.05, y: 0.50), pupil: leftPupil)],
+            center: CGPoint(x: 0.50, y: 0.50))
+        let learned = GazeTracker.rough(feature(leftPupil.x, leftPupil.y), extent: supervised)
+        check("supervised mapping reaches the corner the eye cannot", learned.x < 0.10)
+        let stillCentre = GazeTracker.rough(feature(0.50, 0.50), extent: supervised)
+        check("supervised mapping keeps the centre still", abs(stillCentre.x - 0.50) < 0.01)
+        check("supervised mapping learned the short travel",
+              supervised.maxX - supervised.centerX < 0.15)
 
-        // 1°-2° lid/laptop move triggers background recalibration without touching stationary gaze.
-        var recal = PostureRecalibrator()
-        let basePose = PostureRecalibrator.Pose(faceX: 0.50, faceY: 0.45, faceWidth: 0.22, pitch: 0)
-        _ = recal.feed(pose: basePose, rawGaze: CGPoint(x: 0.25, y: 0.48), now: tBase)
-        check("stationary off-center reading keeps offset zero", recal.offset == .zero)
+        // A corner ring shares its travel between both axes, so an axis ring
+        // (West, East, North, South) is the better teacher for that axis.
+        let cornerAndAxis = GazeExtent.fit([
+            GazeExtent.Pair(target: CGPoint(x: 0.05, y: 0.05), pupil: CGPoint(x: 0.58, y: 0.44)),
+            GazeExtent.Pair(target: CGPoint(x: 0.05, y: 0.50), pupil: CGPoint(x: 0.60, y: 0.50))
+        ], center: CGPoint(x: 0.50, y: 0.50))
+        let axisTravel = 0.46 * 0.10 / 0.45
+        check("axis ring wins over corner ring for that axis",
+              abs(cornerAndAxis.maxX - (0.50 + axisTravel)) < 0.0005)
+        // No axis ring taught up/down, so the corner ring is used for those.
+        let cornerTravel = 0.46 * 0.06 / 0.45
+        check("corner ring teaches the axis nothing else did",
+              abs(cornerAndAxis.minY - (0.50 - cornerTravel)) < 0.0005)
 
-        let tiltedPose = PostureRecalibrator.Pose(faceX: 0.50, faceY: 0.475, faceWidth: 0.22, pitch: 0)
-        var gotNotice = false
-        for step in 1...120 {
-            let t = tBase.addingTimeInterval(Double(step) * 0.06)
-            if recal.feed(pose: tiltedPose, rawGaze: CGPoint(x: 0.50, y: 0.24), now: t) != nil {
-                gotNotice = true
-            }
+        // The correction pulls a shrunken ridge fit back onto the targets the
+        // user actually looked at.
+        let correction = GazeCorrection.fit(samples: samples, model: fit.model)
+        let correctedRMS = GazeCorrection.rms(samples: samples, model: fit.model,
+                                              correction: correction)
+        check("correction does not make the fit worse", correctedRMS <= fit.rms + 0.0001)
+        check("correction is centred on zero by default",
+              GazeCorrection.identity.apply(CGPoint(x: 0.2, y: 0.8))
+                  == CGPoint(x: 0.2, y: 0.8))
+
+        // A look at the top-right corner must never be recorded as an East
+        // sample, and the same for every other neighbour.
+        let eye = CGPoint(x: 0.50, y: 0.50)
+        let northEast = CGPoint(x: 0.50 - 0.07, y: 0.50 - 0.07)
+        let east = CGPoint(x: 0.50 - 0.10, y: 0.50)
+        if let cornerAngle = GazeTracker.lookAngle(target: CGPoint(x: 0.95, y: 0.50),
+                                                    offset: CGPoint(x: northEast.x - eye.x,
+                                                                    y: northEast.y - eye.y)),
+           let eastAngle = GazeTracker.lookAngle(target: CGPoint(x: 0.95, y: 0.50),
+                                                offset: CGPoint(x: east.x - eye.x,
+                                                                y: east.y - eye.y)) {
+            check("a corner look does not count as the edge ring", cornerAngle > 0.52)
+            check("a straight look counts as its own ring", eastAngle < 0.10)
+        } else {
+            fail("look angle")
         }
-        check("1.5 deg lid tilt triggers background recalibration", gotNotice && recal.offset.y > 0.03)
+        check("the centre ring has no direction",
+              GazeTracker.lookAngle(target: CGPoint(x: 0.5, y: 0.5),
+                                    offset: CGPoint(x: 0.02, y: 0)) == nil)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,
