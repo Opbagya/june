@@ -551,142 +551,6 @@ struct GazeDebugFrame {
     let openness: Double
 }
 
-// MARK: - Smoothing
-
-/// One-Euro smoothing with a median prefilter, jump confirmation and a soft
-/// deadband.
-///
-/// The previous filter chose its blend factor from how far the *raw* point had
-/// drifted from the last output: `0.09` while nearly still, snapping to `0.55`
-/// once the eye was 5.5% of the screen away. That is a lag-then-lurch: a slow
-/// look trails behind, the gap grows past the threshold, and the dot then jumps
-/// to catch up — the "long jump" a slow eye movement produced.
-///
-/// This filter bases the cutoff on *speed* instead, which is the standard
-/// One-Euro idea: when the eye is still the cutoff is low and the dot is
-/// steady; when the eye moves quickly the cutoff rises and the dot follows with
-/// almost no lag. There is no threshold to cross, so there is nothing to lurch.
-///
-/// Two guards sit in front of it:
-/// * a median of the last three raw points, so one bad camera frame is ignored;
-/// * a jump confirmation, so a single wild pupil reading (two frames in a row)
-///   cannot throw the dot across the screen. A real saccade survives both
-///   frames, so it passes through.
-struct GazeSmoother {
-
-    private var buffer: [CGPoint] = []
-    private var output: CGPoint?
-    private var accepted: CGPoint?
-    private var pendingJump: CGPoint?
-    private var pendingCount = 0
-    private var lastAt: Date?
-    /// Test hooks: the last blend factor and the current output.
-    private(set) var lastAlphaForTest: CGFloat = 0
-    private(set) var maxAlphaForTest: CGFloat = 0
-    var outputForTest: CGPoint { output ?? CGPoint(x: 0.5, y: 0.5) }
-
-    /// Cutoff when the eye is still, in Hz. Lower is smoother but slower.
-    var minCutoff: Double = 1.05
-    /// How quickly the cutoff rises with speed, per screen-width per second.
-    var beta: Double = 1.40
-    /// The dot holds still while the eye stays within this distance of it,
-    /// as a fraction of the screen. Removes camera tremor without sticking.
-    var deadband: CGFloat = 0.0025
-    /// A jump bigger than this in one frame must be confirmed by the next
-    /// frame before the dot follows it.
-    var jumpThreshold: CGFloat = 0.10
-
-    /// Presets let the feel be tried without a rebuild:
-    /// `JUNE_SMOOTH=smooth` is steadier, `JUNE_SMOOTH=fast` is lighter.
-    init(preset: String? = ProcessInfo.processInfo.environment["JUNE_SMOOTH"]) {
-        switch preset {
-        case "smooth":
-            minCutoff = 0.72
-            beta = 0.90
-            deadband = 0.0032
-        case "fast":
-            minCutoff = 1.60
-            beta = 2.20
-            deadband = 0.0016
-        default:
-            break
-        }
-    }
-
-    mutating func reset() {
-        buffer.removeAll()
-        output = nil
-        accepted = nil
-        pendingJump = nil
-        pendingCount = 0
-        lastAt = nil
-    }
-
-    mutating func push(_ raw: CGPoint, at now: Date = Date()) -> CGPoint {
-        // 1. A single bad frame cannot move the dot.
-        buffer.append(raw)
-        if buffer.count > 3 { buffer.removeFirst(buffer.count - 3) }
-        let xs = buffer.map { $0.x }.sorted()
-        let ys = buffer.map { $0.y }.sorted()
-        var point = CGPoint(x: xs[xs.count / 2], y: ys[xs.count / 2])
-
-        // 2. A large jump is only real if it survives three frames. A genuine
-        // saccade does; a one- or two-frame pupil misread does not. The hold
-        // only applies to big jumps, so ordinary movement is not delayed.
-        if let last = accepted, hypot(point.x - last.x, point.y - last.y) > jumpThreshold {
-            if let pending = pendingJump,
-               hypot(point.x - pending.x, point.y - pending.y) < jumpThreshold * 0.5 {
-                pendingCount += 1
-            } else {
-                pendingJump = point
-                pendingCount = 1
-            }
-            if pendingCount < 3 {
-                point = last
-            } else {
-                pendingJump = nil
-                pendingCount = 0
-            }
-        } else {
-            pendingJump = nil
-            pendingCount = 0
-        }
-        accepted = point
-
-        guard let previous = output else {
-            output = point
-            lastAt = now
-            return point
-        }
-
-        let dt = min(0.20, max(1.0 / 120.0, now.timeIntervalSince(lastAt ?? now)))
-        lastAt = now
-
-        let dx = point.x - previous.x
-        let dy = point.y - previous.y
-        let distance = hypot(dx, dy)
-
-        // 3. A soft deadband: the dot does not tremble, but the moment the eye
-        // moves past the band the whole distance is followed — no stored jump.
-        guard distance > deadband else { return previous }
-        let scale = 1 - deadband / distance
-        let target = CGPoint(x: previous.x + dx * scale, y: previous.y + dy * scale)
-
-        // 4. One-Euro: the cutoff rises with speed, so fast is not laggy.
-        let moved = hypot(target.x - previous.x, target.y - previous.y)
-        let speed = Double(moved) / dt
-        let cutoff = minCutoff + beta * speed
-        let tau = 1.0 / (2 * .pi * cutoff)
-        let alpha = CGFloat(dt / (dt + tau))
-        lastAlphaForTest = alpha
-        maxAlphaForTest = max(maxAlphaForTest, alpha)
-        let next = CGPoint(x: previous.x + (target.x - previous.x) * alpha,
-                           y: previous.y + (target.y - previous.y) * alpha)
-        output = next
-        return next
-    }
-}
-
 // MARK: - Tracker
 
 /// Low-resolution camera frames in, a coarse screen point out. Frames are
@@ -744,7 +608,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var centerAnchor: (Double, Double)?
     private var liveExtent: GazeExtent?
     private var guide = CGPoint(x: 0.5, y: 0.5)
-    private var smoother = GazeSmoother()
+    private var smoothed: CGPoint?
+    private var recent: [CGPoint] = []
     private var recentFeatures: [[Double]] = []
     private var burstRemaining = 0
     private var burstTarget = CGPoint(x: 0.5, y: 0.5)
@@ -773,7 +638,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.model = GazeModelStore.load()
             self.correction = GazeModelStore.loadCorrection()
             self.fitted = self.model != nil
-            self.smoother.reset()
+            self.smoothed = nil
+            self.recent.removeAll()
             self.manualOffset = .zero
         }
     }
@@ -894,7 +760,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.burstCompletion = nil
             self.model = nil
             self.fitted = false
-            self.smoother.reset()
+            self.smoothed = nil
+            self.recent.removeAll()
         }
     }
 
@@ -1278,7 +1145,25 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     /// (One-Euro idea): heavy damping when eyes are still so fixation doesn't
     /// jitter, quick response when jumping across the screen.
     private func smooth(_ p: CGPoint) -> CGPoint {
-        smoother.push(p)
+        recent.append(p)
+        if recent.count > 3 { recent.removeFirst(recent.count - 3) }
+
+        let xs = recent.map { $0.x }.sorted()
+        let ys = recent.map { $0.y }.sorted()
+        let mx = xs[xs.count / 2]
+        let my = ys[ys.count / 2]
+
+        if let previous = smoothed {
+            let dist = hypot(mx - previous.x, my - previous.y)
+            let t = min(1.0, max(0.0, (dist - 0.015) / 0.055))
+            let a: CGFloat = 0.09 + (0.55 - 0.09) * t
+            let next = CGPoint(x: previous.x + (mx - previous.x) * a,
+                               y: previous.y + (my - previous.y) * a)
+            smoothed = next
+            return next
+        }
+        smoothed = CGPoint(x: mx, y: my)
+        return CGPoint(x: mx, y: my)
     }
 
     // MARK: Features

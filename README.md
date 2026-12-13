@@ -4,7 +4,7 @@ A local, hands-free layer for macOS. Speak, glance, and the Mac does the rest.
 
 No account, no cloud, no recordings. One small menu-bar process.
 
-> Status: `0.32` — voice control, tabs, windows, menus, system values, dictation
+> Status: `0.31` — voice control, tabs, windows, menus, system values, dictation
 > and eye-tracked pointing are working. Gaze moves a small dot; `open`, `okay`,
 > `click` and `right click` act exactly where you are looking. Gaze accuracy is
 > back to the pure `new-base-v3` baseline, with supervised calibration so the
@@ -104,8 +104,6 @@ Once calibrated and started, JUNE runs gaze tracking live in the background and 
 The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head, tracking down to 0.045 eye openness for squinted lids). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused. Total persisted calibration state is ~1.5 KB in local `UserDefaults`.
 
 Calibration itself is supervised: every ring you confirm teaches the tracker where that pupil position points on screen, so a short eye-travel reaches the real corner instead of stopping halfway. When your eyes are already at their physical limit toward a ring, the ring counts as reached. A ring is only recorded when your eyes were actually pointing at it — a look at the top-right corner is never filed as an East sample — so a forced confirm can never teach the model the wrong corner. After the run, a fixed **calibration truth correction** (one global shift plus a gain per direction) removes the shrinkage a ridge fit leaves at the edges.
-
-The dot itself is smoothed with a **one-Euro filter**: steady when your eyes are still, quick when they move, with a median prefilter so a single bad camera frame is ignored and a soft deadband so the dot does not tremble. A large jump must survive three frames before the dot follows it, so a two-frame pupil misread cannot throw the dot across the screen. Tune the feel at launch with `JUNE_SMOOTH=smooth` (steadier) or `JUNE_SMOOTH=fast` (lighter); the shipped default is the middle. `new-base-v4` tags the approved v0.31 gaze base if you ever want it back.
 
 Camera frames are read in place at 1080p (when supported, ~18 fps) and dropped.
 Nothing is copied out, encoded, written or sent. `JUNE_GAZE_PRESET=720` or

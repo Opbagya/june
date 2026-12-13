@@ -14,7 +14,6 @@ enum SelfTest {
         dictation()
         fuzzy()
         gaze()
-        smoothing()
         values()
         print("")
         print(failures == 0 ? "PASS \(checks) checks" : "FAIL \(failures)/\(checks) checks")
@@ -427,85 +426,6 @@ enum SelfTest {
         check("the centre ring has no direction",
               GazeTracker.lookAngle(target: CGPoint(x: 0.5, y: 0.5),
                                     offset: CGPoint(x: 0.02, y: 0)) == nil)
-    }
-
-    /// The dot has to feel steady without feeling late. These checks pin the
-    /// behaviour that a slow eye movement must not lurch, a single bad camera
-    /// frame must not throw the dot, tremor must not make it zigzag, and a real
-    /// saccade must still arrive quickly.
-    private static func smoothing() {
-        section("smoothing")
-
-        let start = Date(timeIntervalSince1970: 0)
-        func at(_ frame: Int) -> Date {
-            start.addingTimeInterval(Double(frame) / 30.0)
-        }
-        func still(_ s: inout GazeSmoother, frames: Int, from: Int = 0) -> CGPoint {
-            var out = CGPoint(x: 0.5, y: 0.5)
-            for f in from..<(from + frames) {
-                out = s.push(CGPoint(x: 0.5, y: 0.5), at: at(f))
-            }
-            return out
-        }
-
-        // One wild frame, then back to the centre.
-        var one = GazeSmoother(preset: nil)
-        _ = still(&one, frames: 4)
-        let oneSpike = one.push(CGPoint(x: 0.90, y: 0.5), at: at(4))
-        check("a one-frame spike does not move the dot",
-              hypot(oneSpike.x - 0.5, oneSpike.y - 0.5) < 0.002)
-
-        // Two wild frames in a row — the median alone would believe these.
-        var two = GazeSmoother(preset: nil)
-        _ = still(&two, frames: 4)
-        var spikeOut = two.push(CGPoint(x: 0.90, y: 0.5), at: at(4))
-        spikeOut = two.push(CGPoint(x: 0.90, y: 0.5), at: at(5))
-        spikeOut = two.push(CGPoint(x: 0.50, y: 0.5), at: at(6))
-        spikeOut = two.push(CGPoint(x: 0.50, y: 0.5), at: at(7))
-        check("a two-frame spike never reaches the dot",
-              hypot(spikeOut.x - 0.5, spikeOut.y - 0.5) < 0.002)
-
-        // A real saccade must pass the same guard.
-        var saccade = GazeSmoother(preset: nil)
-        _ = still(&saccade, frames: 4)
-        var arrived = CGPoint(x: 0.5, y: 0.5)
-        var arrival = 99
-        for f in 4..<20 {
-            arrived = saccade.push(CGPoint(x: 0.80, y: 0.5), at: at(f))
-            if arrival == 99, arrived.x > 0.70 { arrival = f - 4 }
-        }
-        check("a real saccade still arrives", arrived.x > 0.78)
-        check("a real saccade is not slow", arrival <= 6)
-
-        // Camera tremor at rest: alternating ±0.4% of the screen.
-        var tremor = GazeSmoother(preset: nil)
-        _ = still(&tremor, frames: 4)
-        var worst: CGFloat = 0
-        for f in 4..<64 {
-            let jitter: CGFloat = f % 2 == 0 ? 0.004 : -0.004
-            let out = tremor.push(CGPoint(x: 0.5 + jitter, y: 0.5), at: at(f))
-            worst = max(worst, hypot(out.x - 0.5, out.y - 0.5))
-        }
-        check("camera tremor does not move the dot", worst < 0.002)
-
-        // A slow, deliberate look: followed closely and in one direction only.
-        var slow = GazeSmoother(preset: nil)
-        _ = still(&slow, frames: 4)
-        var previous = slow.outputForTest
-        var reversals = 0
-        var slowOut = previous
-        for f in 4..<94 {
-            let target = CGPoint(x: 0.5 + CGFloat(f - 4) * 0.001, y: 0.5)
-            let out = slow.push(target, at: at(f))
-            let step = out.x - previous.x
-            if step < -0.0001 { reversals += 1 }
-            previous = out
-            slowOut = out
-        }
-        check("a slow look is followed without lagging", abs(slowOut.x - 0.589) < 0.012)
-        check("a slow look does not zigzag", reversals == 0)
-        check("the smoother is faster when the eye is fast",
-              saccade.maxAlphaForTest > slow.maxAlphaForTest * 1.5)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,
