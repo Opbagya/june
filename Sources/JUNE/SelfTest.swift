@@ -13,7 +13,6 @@ enum SelfTest {
 
     static func run() -> Bool {
         grammar()
-        dictation()
         fuzzy()
         gaze()
         smoothingPreview()
@@ -114,12 +113,6 @@ enum SelfTest {
             return false
         }
 
-        expectIntent("type hello world") {
-            if case .typeText(let t) = $0 { return t == "hello world" }
-            return false
-        }
-        expectIntent("type mode") { if case .startTyping = $0 { return true }; return false }
-        expectIntent("stop dictating") { if case .dictate(false) = $0 { return true }; return false }
         expectIntent("undo") { if case .undo = $0 { return true }; return false }
         expectIntent("lock the screen") { if case .lock = $0 { return true }; return false }
         expectIntent("click the file menu") {
@@ -199,10 +192,6 @@ enum SelfTest {
             if case .volumeBy(let d) = $0 { return abs(d - 0.05) < 0.001 }
             return false
         }
-        expectIntent("type") {
-            if case .startTyping = $0 { return true }
-            return false
-        }
         expectIntent("open this product") {
             if case .openAtGaze = $0 { return true }
             return false
@@ -219,44 +208,19 @@ enum SelfTest {
             if case .history(false) = $0 { return true }
             return false
         }
-    }
+        expectIntent("open left tab") {
+            if case .switchTab(false) = $0 { return true }
+            return false
+        }
+        expectIntent("open right tab") {
+            if case .switchTab(true) = $0 { return true }
+            return false
+        }
 
-    // MARK: - Dictation
-
-    private static func dictation() {
         check("trailing echo word is stripped",
               SpeechEngine.sanitized("open Brave Browser brow") == "open Brave Browser")
         check("legitimate short final word is kept",
               SpeechEngine.sanitized("scroll down now") == "scroll down now")
-
-        check("ok ends smart typing",
-              Dictation.typingCommand(for: "ok") == .stop(prefix: ""))
-        check("no next box moves to next box",
-              Dictation.typingCommand(for: "no next box") == .nextBox(forward: true))
-        check("ok search this submits with prefix",
-              Dictation.typingCommand(for: "funny cats ok search this") == .search(prefix: "funny cats"))
-        check("the word type inside a sentence is typed normally",
-              Dictation.typingCommand(for: "I want to type a note") == nil)
-
-        section("dictation")
-
-        expectEdit("scratch that") { if case .back = $0 { return true }; return false }
-        expectEdit("Scratch that.") { if case .back = $0 { return true }; return false }
-        expectEdit("delete the last word") { if case .word = $0 { return true }; return false }
-        expectEdit("backspace a word") { if case .word = $0 { return true }; return false }
-        expectEdit("delete the last sentence") { if case .sentence = $0 { return true }; return false }
-        expectEdit("delete everything") { if case .all = $0 { return true }; return false }
-        expectEdit("new line") { if case .newline = $0 { return true }; return false }
-        expectEdit("new paragraph") { if case .paragraph = $0 { return true }; return false }
-        expectEdit("undo") { if case .undo = $0 { return true }; return false }
-        expectEdit("comma") { if case .punctuation(",") = $0 { return true }; return false }
-        expectEdit("question mark") { if case .punctuation("?") = $0 { return true }; return false }
-
-        check("ordinary speech is not an edit", Dictation.edit(for: "the meeting is at four") == nil)
-        check("trailing word", Dictation.trailingWordLength("hello brave world") == 5)
-        check("trailing word with space", Dictation.trailingWordLength("hello world ") == 6)
-        check("trailing sentence", Dictation.trailingSentenceLength("One. Two!") == 5)
-        check("trailing sentence without stop", Dictation.trailingSentenceLength("One. Two three") == 10)
     }
 
     // MARK: - Fuzzy
@@ -739,20 +703,20 @@ enum SelfTest {
             return firedUp && firedDown
         }())
 
-        // Gaze edge auto-scroll: dwells >= 2.0s at browser bottom above Dock then stops immediately.
-        check("gaze edge scroll dwells before scrolling and stops immediately", {
+        // Gaze edge auto-scroll: dwells >= 1.5s at browser bottom/address-bar then stops immediately.
+        check("gaze edge scroll dwells 1.5s before scrolling and stops immediately", {
             let scroller = GazeEdgeScroller()
             scroller.enabled = true
-            let before = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.84), found: true, active: true, at: 0.0)
-            let tooSoon = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.84), found: true, active: true, at: 1.5)
-            let active = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.84), found: true, active: true, at: 2.1)
-            let jitterHold = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.78), found: true, active: true, at: 2.2)
-            let stopped = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.50), found: true, active: true, at: 2.3)
+            let before = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.78), found: true, active: true, at: 0.0)
+            let tooSoon = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.78), found: true, active: true, at: 1.2)
+            let active = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.78), found: true, active: true, at: 1.6)
+            let jitterHold = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.74), found: true, active: true, at: 1.7)
+            let stopped = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.50), found: true, active: true, at: 1.8)
             return before == nil && tooSoon == nil && active == .down && jitterHold == .down && stopped == nil
         }())
-        check("gaze edge scroll detects all 4 edges and skips top-center HUD pill",
-              GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.84)) == .down
-              && GazeEdgeScroller.edge(for: CGPoint(x: 0.2, y: 0.04)) == .up
+        check("gaze edge scroll detects browser bottom, address bar, left, right and skips HUD pill",
+              GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.78)) == .down
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.35, y: 0.09)) == .up
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.02)) == nil
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.03, y: 0.5)) == .left
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.97, y: 0.5)) == .right)
@@ -781,14 +745,6 @@ enum SelfTest {
         checks += 1
         guard let parsed = Grammar.parse(name), matches(parsed) else {
             fail("\(name)  ->  \(String(describing: Grammar.parse(name)))")
-            return
-        }
-    }
-
-    private static func expectEdit(_ name: String, _ matches: (Dictation.Edit) -> Bool) {
-        checks += 1
-        guard let edit = Dictation.edit(for: name), matches(edit) else {
-            fail(name)
             return
         }
     }

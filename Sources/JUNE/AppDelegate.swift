@@ -80,7 +80,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         state.running = true
         session.listening = true
-        session.dictating = false
         session.speech.contextualStrings = session.actions.installedNames()
         session.speech.start()
         startGazeIfReady()
@@ -99,7 +98,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func stopJUNE() {
         state.running = false
         session.listening = false
-        session.dictating = false
         session.speech.stop()
         stopGaze()
         session.hud.hide()
@@ -137,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.session.lastGaze = active
             self.session.edgeScroller.feed(point: active,
                                            found: found && GazeModelStore.exists,
-                                           active: !self.session.dictating)
+                                           active: true)
             if self.session.showGazeDot && GazeModelStore.exists {
                 self.session.gazeDot.move(to: active)
             } else {
@@ -276,26 +274,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleEarlyActIfReady(_ text: String, at partialAt: Date) {
         earlyWork?.cancel()
         earlyWork = nil
-        guard !session.dictating, let intent = Grammar.parse(text), canActEarly(intent) else { return }
+        guard let intent = Grammar.parse(text), canActEarly(intent) else { return }
 
         let normalized = Grammar.normalize(text)
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.session.listening, !self.session.dictating else { return }
+            guard let self, self.session.listening else { return }
             self.earlyActed = (normalized, Date())
             self.route(text, firstPartial: partialAt, speechEnd: Date())
         }
-        let delay: TimeInterval = {
-            if case .startTyping = intent { return 0.42 }
-            return 0.18
-        }()
         earlyWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
 
     private func canActEarly(_ intent: Intent) -> Bool {
         switch intent {
         case .openApp(let name): return session.actions.strongAppMatch(name)
-        case .mute, .undo, .newTab, .switchTab, .startTyping: return true
+        case .mute, .undo, .newTab, .switchTab: return true
         default: return false
         }
     }
@@ -308,46 +302,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.lastHeard = text
 
         let normalized = Grammar.normalize(text)
-
-        if session.dictating {
-            if let action = Dictation.typingCommand(for: text) {
-                switch action {
-                case .nextBox(let forward):
-                    Keys.tab(shift: !forward)
-                    session.dictation.reset()
-                    session.say(forward ? "Next box" : "Previous box", style: .info, hold: 1.0)
-                    return
-
-                case .search(let prefix):
-                    if !prefix.isEmpty {
-                        _ = session.dictation.insert(prefix)
-                    }
-                    Keys.returnKey()
-                    session.dictating = false
-                    session.dictation.reset()
-                    updateStatusItem()
-                    session.say("Searched", style: .success, hold: 1.4)
-                    return
-
-                case .stop(let prefix):
-                    if !prefix.isEmpty {
-                        _ = session.dictation.insert(prefix)
-                    }
-                    session.dictating = false
-                    session.dictation.reset()
-                    updateStatusItem()
-                    session.say("Done typing", style: .success, hold: 1.3)
-                    return
-                }
-            }
-            if let message = session.dictation.consume(text) {
-                session.say(message, style: .success, hold: 1.3)
-                return
-            }
-            let message = session.dictation.insert(text)
-            session.say(message, style: .info, hold: 1.2)
-            return
-        }
 
         guard let intent = Grammar.parse(text) else {
             if Grammar.isVerbFirst(normalized) {
@@ -487,8 +441,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.alphaValue = 1.0
         if state.running && !session.listening {
             statusItem.button?.image = NSImage(systemSymbolName: "waveform.slash", accessibilityDescription: "JUNE")
-        } else if state.running && session.dictating {
-            statusItem.button?.image = NSImage(systemSymbolName: "text.cursor", accessibilityDescription: "JUNE")
         } else {
             statusItem.button?.image = Self.menuBarSeraphImage()
         }
@@ -521,12 +473,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     action: #selector(toggleListening), keyEquivalent: "l")
             listen.target = self
             menu.addItem(listen)
-
-            let dictate = NSMenuItem(title: "Dictation Mode",
-                                     action: #selector(toggleDictation), keyEquivalent: "d")
-            dictate.target = self
-            dictate.state = session.dictating ? .on : .off
-            menu.addItem(dictate)
 
             if state.camera == .granted, GazeModelStore.exists {
                 let gazeItem = NSMenuItem(title: "Show Gaze Dot",
@@ -626,14 +572,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             session.speech.stop()
             session.hud.hide()
         }
-        updateStatusItem()
-    }
-
-    @objc private func toggleDictation() {
-        session.dictating.toggle()
-        if !session.dictating { session.dictation.reset() }
-        session.say(session.dictating ? "Dictating" : "Listening for commands",
-                    style: .success, hold: 1.4)
         updateStatusItem()
     }
 

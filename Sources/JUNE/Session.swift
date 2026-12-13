@@ -7,7 +7,6 @@ final class Session {
     }
 
     var listening = true
-    var dictating = false
     var showGazeDot = true
     /// In-memory only. Nothing is ever written to disk.
     var lastHeard = ""
@@ -25,13 +24,12 @@ final class Session {
     let journal = UndoJournal()
     let speech = SpeechEngine()
     lazy var actions = Actions(session: self)
-    let dictation = Dictation()
 
     func say(_ text: String, style: HUD.Style = .info, hold: TimeInterval = 2.0, detail: String? = nil) {
         hud.show(text, style: style, duration: hold, detail: detail)
     }
 
     var modeLabel: String {
-        dictating ? "dictating" : "listening"
+        "listening"
     }
 }

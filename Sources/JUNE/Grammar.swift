@@ -8,7 +8,6 @@ enum Intent {
     case clickAtGaze
     case rightClickAtGaze
     case history(forward: Bool)
-    case startTyping
     case quitApp(String)
     case minimize(String?)
     case closeWindow
@@ -24,8 +23,6 @@ enum Intent {
     case newTab
     case switchTab(Bool)
     case switchToTab(String)
-    case dictate(Bool)
-    case typeText(String)
     case undo
     case lock
     case recenterGaze
@@ -41,7 +38,7 @@ enum Grammar {
         "minimise", "minimize",
         "brighter", "darker", "dim", "louder", "quieter", "softer", "mute", "unmute",
         "increase", "raise", "boost", "reduce", "decrease", "lower",
-        "new", "next", "previous", "switch", "type", "dictate",
+        "new", "next", "previous", "switch",
         "stop", "undo", "lock", "recenter", "recentre", "volume", "brightness", "turn", "more", "less"
     ]
 
@@ -173,8 +170,11 @@ enum Grammar {
         if s == "go forward" || s == "forward" || s == "next page" || s == "page forward" {
             return .history(forward: true)
         }
-        if s == "open keyboard" || s == "type here" || s == "type this" {
-            return .startTyping
+        if s == "left tab" || s == "the left tab" || s == "tab on the left" || s == "tab on left" {
+            return .switchTab(false)
+        }
+        if s == "right tab" || s == "the right tab" || s == "tab on the right" || s == "tab on right" {
+            return .switchTab(true)
         }
 
         // Continuous adjustment: "more", "a bit less", "turn it up".
@@ -184,9 +184,12 @@ enum Grammar {
         case "open", "launch":
             let rawTarget = rest(1)
             if s.hasSuffix(" tab") || s.contains("new tab") {
-                if let name = tabName(Array(words.dropFirst())),
-                   !["new", "blank", "another", "empty"].contains(name) {
-                    return .switchToTab(name)
+                if let name = tabName(Array(words.dropFirst())) {
+                    if name == "left" { return .switchTab(false) }
+                    if name == "right" { return .switchTab(true) }
+                    if !["new", "blank", "another", "empty"].contains(name) {
+                        return .switchToTab(name)
+                    }
                 }
                 return .newTab
             }
@@ -212,6 +215,8 @@ enum Grammar {
             if rawTarget == "forward" { return .history(forward: true) }
             let trimmed = rawTarget.hasPrefix("to ") ? String(rawTarget.dropFirst(3)) : rawTarget
             if trimmed.hasSuffix(" tab"), let name = tabName(Array(words.dropFirst(rawTarget.hasPrefix("to ") ? 2 : 1))) {
+                if name == "left" { return .switchTab(false) }
+                if name == "right" { return .switchTab(true) }
                 return .switchToTab(name)
             }
             let target = cleanTarget(trimmed)
@@ -356,8 +361,10 @@ enum Grammar {
 
         case "switch":
             let r = rest(1)
-            if r.contains("previous") || r.contains("back") { return .switchTab(false) }
-            if r == "tab" || r == "tabs" || r == "next tab" || r == "to next tab" { return .switchTab(true) }
+            if r.contains("previous") || r.contains("back") || r.contains("left") { return .switchTab(false) }
+            if r == "tab" || r == "tabs" || r == "next tab" || r == "to next tab" || r.contains("right") {
+                return .switchTab(true)
+            }
             if r.hasSuffix(" tab"), let name = tabName(Array(words.dropFirst(r.hasPrefix("to ") ? 2 : 1))) {
                 return .switchToTab(name)
             }
@@ -366,28 +373,10 @@ enum Grammar {
             if !target.isEmpty { return .openApp(target) }
             return nil
 
-        case "dictate":
-            return .dictate(true)
-
-        case "type":
-            let target = rest(1)
-            if target.isEmpty || target == "mode" || target == "dictation"
-                || target == "here" || target == "now" {
-                return .startTyping
-            }
-            return .typeText(target)
-
         case "start":
             let r = rest(1)
-            if r.contains("dictat") || r.contains("typing") || r == "type" { return .startTyping }
-            if r.contains("listen") { return .dictate(false) }
             let target = cleanTarget(r)
             if !target.isEmpty { return .openApp(target) }
-            return nil
-
-        case "stop":
-            if s.contains("dictat") || s.contains("typing") { return .dictate(false) }
-            if s.contains("listen") { return .dictate(false) }
             return nil
 
         case "undo":

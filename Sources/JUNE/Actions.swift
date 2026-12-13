@@ -32,18 +32,18 @@ final class Actions {
         switch intent {
         case .openApp(let name):
             if let place = openPlace(name) { return place }
-            // Prefer what's already open on screen or in a browser tab (e.g.
-            // "open Google Keep" or misheard "bro browser" -> Brave Browser).
+            // Prefer what's already open (running app or existing browser tab)
+            // before launching a new app/tab.
             if let running = runningApp(name, minScore: 440) {
                 running.activate()
                 let title = running.localizedName ?? name
                 return Outcome("Switched to \(title)", true)
             }
-            if let url = findApp(name) {
-                return launch(url)
-            }
             if AX.isTrustedLive(), let tabHit = AX.selectTab(matching: name) {
                 return Outcome(tabHit.message, true, anchor: tabHit.anchor)
+            }
+            if let url = findApp(name) {
+                return launch(url)
             }
             return Outcome("I can't find an app called \(name)", false)
 
@@ -69,15 +69,6 @@ final class Actions {
         case .history(let forward):
             let ok = Keys.command(forward ? "]" : "[")
             return Outcome(ok ? (forward ? "Forward" : "Back") : "Can't go back here", ok)
-
-        case .startTyping:
-            session.dictation.reset()
-            session.dictating = true
-            session.edgeScroller.reset()
-            if AX.isTrustedLive(), !AX.isTextTarget() {
-                _ = AX.focusPrimaryTextField(nearGaze: session.lastGaze)
-            }
-            return Outcome("Type now \u{00B7} say \u{201C}ok\u{201D} when done", true)
 
         case .pressAtGaze:
             guard AX.isTrustedLive() else { return permissionOutcome() }
@@ -202,20 +193,6 @@ final class Actions {
         case .recenterGaze:
             let ok = session.gaze.recenterToPoint(CGPoint(x: 0.5, y: 0.04))
             return Outcome(ok ? "Gaze recentered" : "Look at the top bar to recenter", ok)
-
-        case .dictate(let on):
-            session.dictating = on
-            if on && !AX.isTextTarget() {
-                return Outcome("Dictating \u{2014} no text field is focused", true)
-            }
-            return Outcome(on ? "Dictating" : "Listening", true)
-
-        case .typeText(let text):
-            if AX.isTrustedLive(), !AX.isTextTarget() {
-                _ = AX.focusPrimaryTextField(nearGaze: session.lastGaze)
-            }
-            let message = session.dictation.insert(text, autoSpace: false)
-            return Outcome(message, true)
 
         case .undo:
             guard let message = session.journal.undo() else {
