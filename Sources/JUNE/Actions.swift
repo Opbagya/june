@@ -55,6 +55,30 @@ final class Actions {
             }
             return Outcome(hit.message, true, anchor: hit.anchor)
 
+        case .addToCartAtGaze:
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            if let hit = AX.pressButton(matching: "add to cart", nearGaze: session.lastGaze)
+                ?? AX.pressButton(matching: "add to bag", nearGaze: session.lastGaze) {
+                return Outcome(hit.message, true, anchor: hit.anchor)
+            }
+            if let gaze = session.lastGaze, let hit = AX.pressAtGaze(gaze) {
+                return Outcome(hit.message, true, anchor: hit.anchor)
+            }
+            return Outcome("Couldn't find Add to Cart", false)
+
+        case .history(let forward):
+            let ok = Keys.command(forward ? "]" : "[")
+            return Outcome(ok ? (forward ? "Forward" : "Back") : "Can't go back here", ok)
+
+        case .startTyping:
+            session.dictation.reset()
+            session.dictating = true
+            session.edgeScroller.reset()
+            if AX.isTrustedLive(), !AX.isTextTarget() {
+                _ = AX.focusPrimaryTextField(nearGaze: session.lastGaze)
+            }
+            return Outcome("Type now \u{00B7} say \u{201C}ok\u{201D} when done", true)
+
         case .pressAtGaze:
             guard AX.isTrustedLive() else { return permissionOutcome() }
             guard let gaze = session.lastGaze else { return lookAwayOutcome() }
@@ -187,6 +211,9 @@ final class Actions {
             return Outcome(on ? "Dictating" : "Listening", true)
 
         case .typeText(let text):
+            if AX.isTrustedLive(), !AX.isTextTarget() {
+                _ = AX.focusPrimaryTextField(nearGaze: session.lastGaze)
+            }
             let message = session.dictation.insert(text, autoSpace: false)
             return Outcome(message, true)
 

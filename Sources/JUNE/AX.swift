@@ -172,26 +172,34 @@ enum AX {
         return nil
     }
 
-    /// "Open" — press a Dock icon or file if that is what is under the dot,
-    /// otherwise bring the app that owns that pixel to the front.
+    /// "Open" — press an actionable element (Dock icon, web link, YouTube video,
+    /// product card) in the frontmost app or under the gaze dot; only bring a
+    /// background app forward if the gaze is on a different app.
     static func openAtGaze(_ normalized: CGPoint) -> (message: String, anchor: CGPoint?)? {
         guard let p = screenPoint(fromGaze: normalized),
               let raw = element(atScreenPoint: p) else { return nil }
 
+        var pid: pid_t = 0
+        _ = AXUIElementGetPid(raw, &pid)
+        let isFrontmost = (pid == frontApp()?.processIdentifier)
+
         if let target = actionableAncestor(raw) {
             let r = role(target) ?? ""
-            if r == "AXDockItem" || r == "AXCell" {
-                let label = title(target)
+            let label = title(target)
+            if r == "AXDockItem" || r == "AXCell" || isFrontmost {
                 if press(target) {
                     return ("Opened \(label.isEmpty ? "item" : label)",
                             normalizedCenter(of: target) ?? normalized)
                 }
+                if isFrontmost {
+                    return click(atGaze: normalized, right: false)
+                }
             }
+        } else if isFrontmost {
+            return click(atGaze: normalized, right: false)
         }
 
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(raw, &pid) == .success,
-              let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        guard pid != 0, let app = NSRunningApplication(processIdentifier: pid) else { return nil }
         app.activate()
         let axApp = appElement(pid)
         if let win = element(attr(axApp, kAXFocusedWindowAttribute)) {
@@ -199,6 +207,117 @@ enum AX {
         }
         return ("Opened \(app.localizedName ?? "app")",
                 normalizedCenter(of: raw) ?? normalized)
+    }
+
+    /// Finds an actionable button/link in the frontmost window whose label
+    /// matches `query` (e.g. "add to cart"), preferring the one closest to gaze.
+    static func pressButton(matching query: String, nearGaze normalized: CGPoint?) -> (message: String, anchor: CGPoint?)? {
+        guard let win = focusedWindow() else { return nil }
+        let needle = query.lowercased()
+        let candidates = walkElements(in: win, maxNodes: 260, maxDepth: 12) { el in
+            let r = role(el) ?? ""
+            guard r == "AXButton" || r == "AXLink" || supportsAction(el, kAXPressAction as String) else {
+                return false
+            }
+            let label = (title(el) + " " + (string(el, kAXValueAttribute) ?? "")).lowercased()
+            return label.contains(needle)
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let chosen: AXUIElement
+        if let g = normalized {
+            chosen = candidates.min { a, b in
+                let ca = normalizedCenter(of: a) ?? CGPoint(x: 0.5, y: 0.5)
+                let cb = normalizedCenter(of: b) ?? CGPoint(x: 0.5, y: 0.5)
+                return hypot(ca.x - g.x, ca.y - g.y) < hypot(cb.x - g.x, cb.y - g.y)
+            } ?? candidates[0]
+        } else {
+            chosen = candidates[0]
+        }
+        let anchor = normalizedCenter(of: chosen)
+        let label = title(chosen)
+        if press(chosen) {
+            return (label.isEmpty ? "Pressed \(query)" : "Pressed \(label)", anchor)
+        }
+        if let anchor {
+            return click(atGaze: anchor, right: false)
+        }
+        return nil
+    }
+
+    /// Focuses the editable field under gaze, or otherwise the primary search /
+    /// text box in the frontmost window so the user can dictate immediately.
+    @discardableResult
+    static func focusPrimaryTextField(nearGaze normalized: CGPoint?) -> Bool {
+        let editableRoles: Set<String> = [
+            "AXTextField", "AXSearchField", "AXComboBox", "AXTextArea"
+        ]
+        if let normalized, let p = screenPoint(fromGaze: normalized),
+           var cur = element(atScreenPoint: p) {
+            for _ in 0..<6 {
+                if editableRoles.contains(role(cur) ?? "") {
+                    return activateField(cur)
+                }
+                guard let parent = element(attr(cur, kAXParentAttribute)) else { break }
+                cur = parent
+            }
+        }
+
+        guard let win = focusedWindow() else { return false }
+        let fields = walkElements(in: win, maxNodes: 280, maxDepth: 12) { el in
+            guard editableRoles.contains(role(el) ?? "") else { return false }
+            guard let center = normalizedCenter(of: el) else { return false }
+            return center.y >= 0.03 && center.y <= 0.95
+        }
+        guard !fields.isEmpty else { return false }
+
+        let best = fields.max { a, b in
+            scoreField(a, gaze: normalized) < scoreField(b, gaze: normalized)
+        } ?? fields[0]
+        return activateField(best)
+    }
+
+    private static func scoreField(_ el: AXUIElement, gaze: CGPoint?) -> Double {
+        let r = role(el) ?? ""
+        let label = (title(el) + " " + (string(el, kAXPlaceholderValueAttribute) ?? "")).lowercased()
+        var score = 0.0
+        if r == "AXSearchField" || label.contains("search") { score += 1000 }
+        if r == "AXTextField" || r == "AXComboBox" { score += 200 }
+        if let c = normalizedCenter(of: el) {
+            // Prefer top/header search bars over footer inputs.
+            score += (1.0 - Double(c.y)) * 120
+            if let g = gaze {
+                score -= hypot(Double(c.x - g.x), Double(c.y - g.y)) * 180
+            }
+        }
+        return score
+    }
+
+    private static func activateField(_ el: AXUIElement) -> Bool {
+        _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if let center = normalizedCenter(of: el) {
+            _ = click(atGaze: center, right: false)
+            return true
+        }
+        return press(el)
+    }
+
+    private static func walkElements(in root: AXUIElement,
+                                     maxNodes: Int,
+                                     maxDepth: Int,
+                                     matching predicate: (AXUIElement) -> Bool) -> [AXUIElement] {
+        var matches: [AXUIElement] = []
+        var stack: [(AXUIElement, Int)] = [(root, 0)]
+        var visited = 0
+        while let (el, depth) = stack.popLast(), visited < maxNodes {
+            visited += 1
+            if predicate(el) { matches.append(el) }
+            guard depth < maxDepth else { continue }
+            for child in children(el).reversed() {
+                stack.append((child, depth + 1))
+            }
+        }
+        return matches
     }
 
     /// "Okay" / "press" — prefer the element's own Press action (does not move
@@ -564,6 +683,10 @@ enum Keys {
 
     static func returnKey() {
         _ = post(36)
+    }
+
+    static func tab(shift: Bool = false) {
+        _ = post(48, flags: shift ? .maskShift : [])
     }
 
     static func selectAll() {

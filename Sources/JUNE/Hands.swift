@@ -444,8 +444,8 @@ final class HandController {
     private let lock = NSLock()
     private var _enabled: Bool
 
-    /// On by default: the camera is already running when JUNE is, so the only
-    /// extra cost is one Vision pass. The menu switch turns it off.
+    /// Off by default so JUNE stays lightweight at launch; users can turn it on
+    /// from the menu bar at any time.
     var enabled: Bool {
         get { lock.lock(); defer { lock.unlock() }; return _enabled }
         set {
@@ -456,13 +456,14 @@ final class HandController {
             guard changed else { return }
             UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
             if !newValue {
+                sensor = nil
                 gestures.reset()
                 scroll.stop()
             }
         }
     }
 
-    private let sensor = HandSensor()
+    private var sensor: HandSensor?
     private let gestures: HandGestures
     private let scroll = ScrollDriver()
 
@@ -476,7 +477,7 @@ final class HandController {
             // Mirrored map: my right is screen right, and y flips to y-down.
             CGPoint(x: 1 - point.x, y: 1 - point.y)
         }
-        _enabled = (UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool) ?? true
+        _enabled = (UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool) ?? false
     }
 
     /// Called from the camera queue for every frame.
@@ -484,7 +485,12 @@ final class HandController {
         guard enabled, time - lastRun >= interval else { return }
         lastRun = time
 
-        let poses = sensor.read(pixel)
+        let activeSensor = sensor ?? {
+            let s = HandSensor()
+            sensor = s
+            return s
+        }()
+        let poses = activeSensor.read(pixel)
         for action in gestures.feed(poses, at: time) { perform(action) }
     }
 

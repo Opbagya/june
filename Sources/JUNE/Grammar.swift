@@ -3,9 +3,12 @@ import Foundation
 enum Intent {
     case openApp(String)
     case openAtGaze
+    case addToCartAtGaze
     case pressAtGaze
     case clickAtGaze
     case rightClickAtGaze
+    case history(forward: Bool)
+    case startTyping
     case quitApp(String)
     case minimize(String?)
     case closeWindow
@@ -33,7 +36,8 @@ enum Intent {
 enum Grammar {
 
     static let verbs: Set<String> = [
-        "open", "launch", "start", "go", "quit", "close", "end", "click", "show", "hide",
+        "open", "launch", "start", "go", "back", "forward", "play", "add",
+        "quit", "close", "end", "click", "show", "hide",
         "minimise", "minimize",
         "brighter", "darker", "dim", "louder", "quieter", "softer", "mute", "unmute",
         "increase", "raise", "boost", "reduce", "decrease", "lower",
@@ -159,6 +163,19 @@ enum Grammar {
         if s == "left click" || s == "left-click" {
             return .clickAtGaze
         }
+        if s == "add to cart" || s == "add this to cart" || s == "add it to cart"
+            || s == "add to bag" || s == "add this to bag" {
+            return .addToCartAtGaze
+        }
+        if s == "go back" || s == "back" || s == "previous page" || s == "page back" {
+            return .history(forward: false)
+        }
+        if s == "go forward" || s == "forward" || s == "next page" || s == "page forward" {
+            return .history(forward: true)
+        }
+        if s == "open keyboard" || s == "type here" || s == "type this" {
+            return .startTyping
+        }
 
         // Continuous adjustment: "more", "a bit less", "turn it up".
         if let delta = adjustment(s) { return .adjust(delta) }
@@ -175,13 +192,24 @@ enum Grammar {
             }
             let target = cleanTarget(rawTarget)
             if target.isEmpty { return .openAtGaze }
-            if ["it", "this", "that", "here", "there"].contains(target) {
+            if ["it", "this", "that", "here", "there", "product", "this product",
+                "video", "this video", "link", "this link", "page"].contains(target) {
                 return .openAtGaze
             }
             return .openApp(target)
 
+        case "play":
+            let target = cleanTarget(rest(1))
+            if target.isEmpty || ["it", "this", "that", "here", "there", "video",
+                                  "this video", "that video"].contains(target) {
+                return .openAtGaze
+            }
+            return nil
+
         case "go":
             let rawTarget = rest(1)
+            if rawTarget == "back" { return .history(forward: false) }
+            if rawTarget == "forward" { return .history(forward: true) }
             let trimmed = rawTarget.hasPrefix("to ") ? String(rawTarget.dropFirst(3)) : rawTarget
             if trimmed.hasSuffix(" tab"), let name = tabName(Array(words.dropFirst(rawTarget.hasPrefix("to ") ? 2 : 1))) {
                 return .switchToTab(name)
@@ -343,13 +371,15 @@ enum Grammar {
 
         case "type":
             let target = rest(1)
-            if target == "mode" || target == "dictation" { return .dictate(true) }
-            guard !target.isEmpty else { return nil }
+            if target.isEmpty || target == "mode" || target == "dictation"
+                || target == "here" || target == "now" {
+                return .startTyping
+            }
             return .typeText(target)
 
         case "start":
             let r = rest(1)
-            if r.contains("dictat") || r.contains("typing") || r == "type" { return .dictate(true) }
+            if r.contains("dictat") || r.contains("typing") || r == "type" { return .startTyping }
             if r.contains("listen") { return .dictate(false) }
             let target = cleanTarget(r)
             if !target.isEmpty { return .openApp(target) }

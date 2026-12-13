@@ -118,7 +118,7 @@ enum SelfTest {
             if case .typeText(let t) = $0 { return t == "hello world" }
             return false
         }
-        expectIntent("type mode") { if case .dictate(true) = $0 { return true }; return false }
+        expectIntent("type mode") { if case .startTyping = $0 { return true }; return false }
         expectIntent("stop dictating") { if case .dictate(false) = $0 { return true }; return false }
         expectIntent("undo") { if case .undo = $0 { return true }; return false }
         expectIntent("lock the screen") { if case .lock = $0 { return true }; return false }
@@ -199,6 +199,26 @@ enum SelfTest {
             if case .volumeBy(let d) = $0 { return abs(d - 0.05) < 0.001 }
             return false
         }
+        expectIntent("type") {
+            if case .startTyping = $0 { return true }
+            return false
+        }
+        expectIntent("open this product") {
+            if case .openAtGaze = $0 { return true }
+            return false
+        }
+        expectIntent("play it") {
+            if case .openAtGaze = $0 { return true }
+            return false
+        }
+        expectIntent("add this to cart") {
+            if case .addToCartAtGaze = $0 { return true }
+            return false
+        }
+        expectIntent("go back") {
+            if case .history(false) = $0 { return true }
+            return false
+        }
     }
 
     // MARK: - Dictation
@@ -208,6 +228,15 @@ enum SelfTest {
               SpeechEngine.sanitized("open Brave Browser brow") == "open Brave Browser")
         check("legitimate short final word is kept",
               SpeechEngine.sanitized("scroll down now") == "scroll down now")
+
+        check("ok ends smart typing",
+              Dictation.typingCommand(for: "ok") == .stop(prefix: ""))
+        check("no next box moves to next box",
+              Dictation.typingCommand(for: "no next box") == .nextBox(forward: true))
+        check("ok search this submits with prefix",
+              Dictation.typingCommand(for: "funny cats ok search this") == .search(prefix: "funny cats"))
+        check("the word type inside a sentence is typed normally",
+              Dictation.typingCommand(for: "I want to type a note") == nil)
 
         section("dictation")
 
@@ -709,6 +738,23 @@ enum SelfTest {
             }
             return firedUp && firedDown
         }())
+
+        // Gaze edge auto-scroll: dwells >= 2.2s then stops immediately when gaze moves away.
+        check("gaze edge scroll dwells before scrolling and stops immediately", {
+            let scroller = GazeEdgeScroller()
+            scroller.enabled = true
+            let before = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.93), found: true, active: true, at: 0.0)
+            let tooSoon = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.93), found: true, active: true, at: 1.5)
+            let active = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.93), found: true, active: true, at: 2.3)
+            let stopped = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.50), found: true, active: true, at: 2.4)
+            return before == nil && tooSoon == nil && active == .down && stopped == nil
+        }())
+        check("gaze edge scroll detects all 4 edges and skips top-center HUD pill",
+              GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.92)) == .down
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.2, y: 0.04)) == .up
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.02)) == nil
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.03, y: 0.5)) == .left
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.97, y: 0.5)) == .right)
     }
 
     private static func values() {

@@ -110,29 +110,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startGazeIfReady() {
         // The preview is a live camera view, so it needs the camera even when
         // the gaze dot is off or no calibration is stored yet.
-        let needGaze = (GazeModelStore.exists && session.showGazeDot)
+        let needGaze = (GazeModelStore.exists && (session.showGazeDot || session.edgeScroller.enabled))
             || cameraPreview?.isVisible == true
             || session.hands.enabled
-        let allowBeforeStart = session.hands.enabled && onboarding?.window?.isVisible != true
-        guard calibration == nil, state.camera == .granted, needGaze, (state.running || allowBeforeStart) else {
+        guard state.running, state.camera == .granted, needGaze else {
             stopGaze()
             return
         }
         session.gaze.reloadModel()
 
-        // Hand control rides the same camera frames on its own clock. It only
-        // needs the camera, not a calibration, so it works before setup is done.
-        session.gaze.onFrame = { [weak self] pixel, time in
-            self?.session.hands.process(pixel: pixel, at: time)
-        }
-        session.hands.onSay = { [weak self] text, style, hold, detail in
-            self?.session.hud.show(text, style: style, duration: hold, detail: detail)
+        // Hand control is off by default; when enabled it rides the camera frames.
+        if session.hands.enabled {
+            session.gaze.onFrame = { [weak self] pixel, time in
+                self?.session.hands.process(pixel: pixel, at: time)
+            }
+            session.hands.onSay = { [weak self] text, style, hold, detail in
+                self?.session.hud.show(text, style: style, duration: hold, detail: detail)
+            }
+        } else {
+            session.gaze.onFrame = nil
         }
 
         session.gaze.onGaze = { [weak self] point, found, _ in
             guard let self, self.state.running else { return }
             let active = (found && GazeModelStore.exists) ? point : nil
             self.session.lastGaze = active
+            self.session.edgeScroller.feed(point: active,
+                                           found: found && GazeModelStore.exists,
+                                           active: !self.session.dictating)
             if self.session.showGazeDot && GazeModelStore.exists {
                 self.session.gazeDot.move(to: active)
             } else {
@@ -157,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func stopGaze() {
+        session.edgeScroller.reset()
         session.gaze.stop()
         session.gaze.onGaze = nil
         session.gaze.onFrame = nil
@@ -300,12 +306,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let normalized = Grammar.normalize(text)
 
         if session.dictating {
-            if ["stop dictating", "stop typing", "command mode", "commands", "stop listening"]
-                .contains(normalized) {
-                session.dictating = false
-                updateStatusItem()
-                session.say("Listening for commands", style: .success, hold: 1.4)
-                return
+            if let action = Dictation.typingCommand(for: text) {
+                switch action {
+                case .nextBox(let forward):
+                    Keys.tab(shift: !forward)
+                    session.dictation.reset()
+                    session.say(forward ? "Next box" : "Previous box", style: .info, hold: 1.0)
+                    return
+
+                case .search(let prefix):
+                    if !prefix.isEmpty {
+                        _ = session.dictation.insert(prefix)
+                    }
+                    Keys.returnKey()
+                    session.dictating = false
+                    session.dictation.reset()
+                    updateStatusItem()
+                    session.say("Searched", style: .success, hold: 1.4)
+                    return
+
+                case .stop(let prefix):
+                    if !prefix.isEmpty {
+                        _ = session.dictation.insert(prefix)
+                    }
+                    session.dictating = false
+                    session.dictation.reset()
+                    updateStatusItem()
+                    session.say("Done typing", style: .success, hold: 1.3)
+                    return
+                }
             }
             if let message = session.dictation.consume(text) {
                 session.say(message, style: .success, hold: 1.3)
@@ -501,6 +530,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 gazeItem.target = self
                 gazeItem.state = session.showGazeDot ? .on : .off
                 menu.addItem(gazeItem)
+
+                let edgeScrollItem = NSMenuItem(title: "Gaze Edge Scroll",
+                                                action: #selector(toggleEdgeScroll), keyEquivalent: "")
+                edgeScrollItem.target = self
+                edgeScrollItem.state = session.edgeScroller.enabled ? .on : .off
+                menu.addItem(edgeScrollItem)
             }
 
             let handsItem = NSMenuItem(title: "Hand Control",
@@ -654,6 +689,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleGazeDot() {
         session.showGazeDot.toggle()
+        startGazeIfReady()
+        updateStatusItem()
+    }
+
+    @objc private func toggleEdgeScroll() {
+        session.edgeScroller.enabled.toggle()
+        session.say(session.edgeScroller.enabled ? "Gaze edge scroll on" : "Gaze edge scroll off",
+                    style: .info, hold: 1.4)
         startGazeIfReady()
         updateStatusItem()
     }

@@ -11,6 +11,12 @@ final class Dictation {
         case punctuation(String)
     }
 
+    enum TypingAction: Equatable {
+        case stop(prefix: String)
+        case search(prefix: String)
+        case nextBox(forward: Bool)
+    }
+
     /// Everything JUNE has typed in this dictation session (memory only).
     private var buffer = ""
     private var lastInsert: String?
@@ -102,6 +108,55 @@ final class Dictation {
     func reset() {
         buffer = ""
         lastInsert = nil
+    }
+
+    /// Recognizes spoken control cues while typing ("ok", "ok search this",
+    /// "no next box") so they act as box controls instead of literal text.
+    static func typingCommand(for raw: String) -> TypingAction? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let s = normalize(trimmed)
+
+        if ["no next box", "next box", "go to next box", "move to next box", "switch box"].contains(s) {
+            return .nextBox(forward: true)
+        }
+        if ["previous box", "go to previous box", "no previous box"].contains(s) {
+            return .nextBox(forward: false)
+        }
+
+        let searchTriggers = [
+            "ok search this", "okay search this", "search this",
+            "ok search it", "okay search it",
+            "ok search", "okay search",
+            "ok submit", "okay submit", "ok enter", "okay enter"
+        ]
+        for trigger in searchTriggers {
+            if s == trigger { return .search(prefix: "") }
+            if s.hasSuffix(" " + trigger) {
+                let prefix = stripTrailingPhrase(trimmed, wordCount: trigger.split(separator: " ").count)
+                return .search(prefix: prefix)
+            }
+        }
+
+        let stopTriggers = [
+            "stop dictating", "stop typing", "finish typing", "done typing",
+            "command mode", "commands", "stop listening",
+            "ok", "okay", "done"
+        ]
+        for trigger in stopTriggers {
+            if s == trigger { return .stop(prefix: "") }
+            if (trigger == "ok" || trigger == "okay"), s.hasSuffix(" " + trigger) {
+                let prefix = stripTrailingPhrase(trimmed, wordCount: 1)
+                return .stop(prefix: prefix)
+            }
+        }
+        return nil
+    }
+
+    private static func stripTrailingPhrase(_ raw: String, wordCount: Int) -> String {
+        let parts = raw.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count > wordCount else { return "" }
+        return parts.dropLast(wordCount).joined(separator: " ")
     }
 
     // MARK: - Edit phrases
