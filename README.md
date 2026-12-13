@@ -4,11 +4,12 @@ A local, hands-free layer for macOS. Speak, glance, and the Mac does the rest.
 
 No account, no cloud, no recordings. One small menu-bar process.
 
-> Status: `0.35` — voice control, tabs, windows, menus, system values, dictation
-> and eye-tracked pointing are working. Gaze moves a small dot; `open`, `okay`,
-> `click` and `right click` act exactly where you are looking. Gaze accuracy is
-> back to the pure `new-base-v3` baseline, with supervised calibration so the
-> corners are actually reachable.
+> Status: `v1` (default base) — voice control, tabs, windows, menus, system
+> values, eye-tracked pointing, and 120 Hz gaze-edge scrolling are working.
+> Gaze moves a small dot; `open`, `okay`, `click`, `right click`, and
+> `add to cart` act where you are looking. Gaze accuracy locks the `v0.33`
+> supervised calibration baseline, and speech defaults to Indian English
+> (`en-IN`, switchable from the menu bar).
 
 ## Run it
 
@@ -43,49 +44,33 @@ language model, no network.
 
 | Say | What happens |
 | --- | --- |
-| `open Safari` | launches or focuses the app |
-| `open` (looking at an icon or app) | opens the app under the gaze dot |
+| `open Safari` | switches to running app / existing tab, or launches it |
+| `open` (looking at an icon, link, product, or video) | opens or plays what is under the gaze dot |
 | `okay`, `press`, `tap` | presses the button or link under the dot |
 | `click` | left-clicks exactly where the dot is |
 | `right click` | opens the context menu at the dot |
+| `add to cart` | clicks Add to Cart / Bag on the page or under the dot |
 | `quit Safari` | quits it |
 | `close the window` | presses the focused window's close button |
 | `close Settings` | closes that app's window (use `quit` to end it) |
 | `close the LinkedIn tab` | selects and closes that browser tab |
 | `end the LinkedIn tab` | same |
 | `leave YouTube alone, end the LinkedIn tab` | ignores the first clause, closes the tab |
-| `new tab`, `next tab`, `previous tab` | browser tabs |
+| `new tab`, `next tab`, `previous tab`, `left tab`, `right tab` | browser tabs |
+| `go back`, `go forward` | browser history |
 | `click Export` | walks the menu bar and presses that item |
 | `show the File menu` | opens the menu, leaves it up |
 | `brighter`, `darker`, `brightness 60` | display brightness |
 | `louder`, `quieter`, `volume 40`, `mute` | output volume |
 | `more`, `less`, `a bit more`, `a lot less` | adjusts whichever value you changed last |
-| `type hello world` | types text into the focused field |
-| `start dictating`, `dictate` | enters dictation mode |
 | `undo` | runs the inverse of the last destructive action |
+| `recenter gaze` | recenters the gaze dot toward the top bar |
 | `lock the screen` | locks the Mac |
 
 `Hey JUNE` / `OK JUNE` are optional prefixes.
 
 An utterance only acts if it is short (nine words or fewer) or contains
 "JUNE", so ordinary conversation is ignored.
-
-## Dictation
-
-Say `start dictating` (or `dictate`), then speak normally. Editing is spoken:
-
-| Say | What happens |
-| --- | --- |
-| `scratch that` | deletes the last thing JUNE typed |
-| `delete the last word` | deletes one word |
-| `delete the last sentence` | deletes the last sentence |
-| `new line`, `new paragraph` | line breaks |
-| `delete everything` | clears the field |
-| `comma`, `period`, `question mark`, `colon`, … | inserts the punctuation |
-| `undo` | the field's own undo |
-| `stop dictating`, `command mode` | back to commands |
-
-JUNE tracks only the text it typed itself. It never reads the field back.
 
 ## Calibration
 
@@ -99,17 +84,9 @@ The eye-tracking setup is a full-screen white canvas with **one test** of
   beyond what your eyes can do, it still counts when you are looking as far as
   you can that way — you never get stuck on one ring.
 
-Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). The mapping is the **`new-base-v2` accuracy math** (`7cdbc0e`): the extent is estimated from your calibration samples, the ridge model is applied directly, and the error JUNE reports is the model's own RMS. There is no correction layer scaling the prediction per direction, and no hidden edge-pull or background posture drift.
+Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). Dwelling on a browser edge (bottom above the Dock, top near the address bar, left, or right) for 1.5 seconds starts smooth 120 Hz edge scrolling and stops the instant your gaze leaves the edge.
 
-### Gaze mapping (`JUNE_GAZE_BASE`)
-
-`new-base-v2` is the default. `JUNE_GAZE_BASE=v031` switches to the v0.31 mapping — a supervised extent while calibrating, the plausibility gate on ring samples, and a calibration-truth correction that scales each direction — for a side-by-side comparison. The pupil finder and the mapping are both recorded with the stored model, and a model from one pipeline is discarded by the other, so switching costs one calibration rather than silently mixing.
-
-The **Camera Preview** (menu bar, or `P` during calibration) shows what JUNE is reading: the camera frame with the face, nose and eye contours, a red pupil dot, an **amber ray from each pupil** in the direction the eye is looking, two magnified **eye crops** at real camera resolution, and — when the iris experiment is on — a dashed ring on the fitted iris edge. These are readouts only; they never feed the model.
-
-### Iris-edge pupil finder (experiment)
-
-Launch with `JUNE_PUPIL=iris` to find the pupil centre from its **edge** instead of its dark mass: opposite rays find the iris boundary, the median of their midpoints is the ellipse centre, iterated three times from the centroid. It is built to ignore lashes and lid creases, which pull a darkness centroid. Switching finders discards the stored calibration (the same pupil position means a different number to each), so the experiment costs one calibration. Without the flag, the approved base is unchanged.
+The **Camera Preview** (menu bar, or `P` during calibration) shows what JUNE is reading: the camera frame with the face, nose and eye contours, a red pupil dot, an **amber ray from each pupil** in the direction the eye is looking, and two magnified **eye crops** at real camera resolution. These are readouts only; they never feed the model.
 
 The estimator is **eye-only** (no head pose or face position in the model, so moving your eyes alone reaches every edge without turning your head, tracking down to 0.045 eye openness for squinted lids). Upward and downward travel are normalised asymmetrically around your center baseline via `GazeExtent`, combined with `nx²`, `ny²`, `nx·ny`, eye openness, binocular separation, and two compact 6×4 greyscale eye patches (57 features total). Models above 16% average error are refused. Total persisted calibration state is ~1.5 KB in local `UserDefaults`.
 
@@ -132,11 +109,13 @@ without collecting anything.
 
 ## Latency
 
-The recogniser runs continuously on macOS 26+ `SpeechAnalyzer` (with a 380 ms
-endpointer and 180 ms early execution for unambiguous app/system commands).
+The recogniser runs continuously on macOS 26+ `SpeechAnalyzer` (with a 780 ms
+endpointer, extending automatically on incomplete phrases, and 180 ms early
+execution for unambiguous app/system commands), defaulting to `en-IN` and
+configurable via the menu bar **Speech Language** submenu.
 
 ```
-first partial → 180 ms steady (early act) or 380 ms endpointer → parse 1–2 ms → action 5–30 ms
+first partial → 180 ms steady (early act) or 780 ms endpointer → parse 1–2 ms → action 5–30 ms
 ```
 
 Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
@@ -147,14 +126,14 @@ Set `JUNE_LATENCY=1` to see per-utterance timings in the HUD and Console.
 ./scripts/run.sh                 # build + launch with timings
 ./scripts/build.sh               # build build/JUNE.app
 
-build/JUNE.app/Contents/MacOS/JUNE --self-test          # 93 checks, no TCC
-build/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
-build/JUNE.app/Contents/MacOS/JUNE --calibration-demo    # canvas only
-build/JUNE.app/Contents/MacOS/JUNE --gaze-demo           # live dot, saved model
+/Applications/JUNE.app/Contents/MacOS/JUNE --self-test          # 136 checks, no TCC
+/Applications/JUNE.app/Contents/MacOS/JUNE --hud-demo           # overlay only
+/Applications/JUNE.app/Contents/MacOS/JUNE --calibration-demo   # canvas only
+/Applications/JUNE.app/Contents/MacOS/JUNE --gaze-demo          # live dot, saved model
 ```
 
-Environment: `JUNE_LATENCY=1`, `JUNE_ENDPOINT=0.7`, `JUNE_LOCALE=en-GB`
-(`en-US` and `en-IN` work too).
+Environment: `JUNE_LATENCY=1`, `JUNE_ENDPOINT=0.78`, `JUNE_LOCALE=en-IN`
+(`en-GB`, `en-US`, and any supported `SFSpeechRecognizer` locale work too).
 
 ## Layout
 
@@ -164,14 +143,20 @@ Sources/JUNE/
   AppState.swift        permission state for the setup window
   OnboardingView.swift  the setup window (SwiftUI)
   OnboardingWindow.swift
-  Calibration.swift     white canvas, boustrophedon, progress
+  Calibration.swift     white canvas, 20 targets, progress
+  CameraPreview.swift   camera preview, gaze ray, 2× eye crops
   GazeTracker.swift     camera → Vision landmarks → gaze model
+  GazeScroll.swift      120 Hz browser-edge gaze dwell scroller
   Grammar.swift         closed command grammar + fuzzy matching
-  Dictation.swift       text injection + spoken editing
+  Hands.swift           optional hand-gesture scroll/back/stop (off by default)
   Actions.swift         intents → NSWorkspace / AX / CoreAudio / DisplayServices
   AX.swift              Accessibility helpers, window close, tabs, menus
   SpeechEngine.swift    streaming STT + endpointer, audio discarded
   HUD.swift             the one overlay pill
+  Session.swift         live runtime state & mode flags
+  SystemValues.swift    display brightness & CoreAudio volume
+  UndoJournal.swift     inverse-action undo stack
+  Chime.swift           subtle audio feedback chime
   SelfTest.swift        dependency-free test runner
 docs/design.html        feasibility and design brief
 ```
