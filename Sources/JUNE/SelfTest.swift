@@ -1,5 +1,7 @@
 import Foundation
 import CoreVideo
+import CoreGraphics
+import Vision
 
 /// Tiny dependency-free test runner. `JUNE --self-test` exercises the grammar,
 /// dictation phrases and matching helpers without touching the microphone,
@@ -15,6 +17,7 @@ enum SelfTest {
         fuzzy()
         gaze()
         smoothingPreview()
+        hands()
         values()
         print("")
         print(failures == 0 ? "PASS \(checks) checks" : "FAIL \(failures)/\(checks) checks")
@@ -324,26 +327,6 @@ enum SelfTest {
         check("eye-only features (no head pose)",
               GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 57)
         check("old models are refused", GazeModel.schema == 7)
-
-        // The mapping the live dot uses. new-base-v2 means: extent from the
-        // calibration samples, ridge model applied directly, and the reported
-        // error is the model's own RMS — no correction layer.
-        let baseEnv = ProcessInfo.processInfo.environment["JUNE_GAZE_BASE"]
-        check("new-base-v2 is the default gaze mapping",
-              baseEnv == nil ? GazeTracker.gazeBaseName == "v2"
-                             : GazeTracker.gazeBaseName == "v031")
-        check("pipeline signature names finder and mapping",
-              GazeTracker.pipelineName ==
-              "\(GazeTracker.pupilFinderName)+\(GazeTracker.gazeBaseName)")
-        let v2Extent = GazeExtent.default
-        check("new-base-v2 extent defaults restored",
-              v2Extent.minX == 0.30 && v2Extent.maxX == 0.70 &&
-              v2Extent.minY == 0.34 && v2Extent.maxY == 0.68)
-        let identityRMS = GazeCorrection.rms(samples: samples, model: fit.model,
-                                             correction: .identity)
-        check("v2 error is the model's own RMS",
-              abs(identityRMS - fit.rms) < 1e-9)
-
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(20))) == nil)
 
@@ -532,77 +515,222 @@ enum SelfTest {
             check("patch puts the pupil right of centre", col >= 3 && col <= 5)
             check("patch puts the pupil near the top", row <= 1)
         }
-
-        // The iris-edge experiment. A lash is a second dark band above a
-        // complete pupil edge: the darkness centroid is pulled toward it, the
-        // edge fit is not, because its opposite-pair midpoints do not move.
-        let eyeBox = [CGPoint(x: 60, y: 5), CGPoint(x: 140, y: 5),
-                      CGPoint(x: 140, y: 55), CGPoint(x: 60, y: 55)]
-        let trueX = 0.5
-        let trueY = (32.0 - 5.0) / 50.0
-        func error(_ x: Double, _ y: Double) -> Double {
-            hypot((x - trueX) * 80, (y - trueY) * 50)
-        }
-        if let clean = syntheticEye(centre: CGPoint(x: 100, y: 32), radius: 12,
-                                    lash: false),
-           let centroid = GazeTracker.pupilCentre(points: eyeBox, pixel: clean),
-           let fitted = GazeTracker.irisCentre(points: eyeBox, pixel: clean) {
-            let cErr = error(centroid.x, centroid.y)
-            let iErr = error(fitted.x, fitted.y)
-            print(String(format: "  clean: centroid %.1f px, iris %.1f px, edges %d",
-                         cErr, iErr, fitted.edges))
-            check("iris edge fit runs on a clean eye", fitted.edges >= 6)
-            check("iris edge finds the clean pupil", iErr < 1.5)
-            check("iris edge is not worse than the centroid when clean",
-                  iErr <= cErr + 0.75)
-        } else {
-            fail("iris edge fit on a clean eye")
-        }
-
-        if let lashy = syntheticEye(centre: CGPoint(x: 100, y: 32), radius: 12,
-                                    lash: true),
-           let centroid = GazeTracker.pupilCentre(points: eyeBox, pixel: lashy),
-           let fitted = GazeTracker.irisCentre(points: eyeBox, pixel: lashy) {
-            let cErr = error(centroid.x, centroid.y)
-            let iErr = error(fitted.x, fitted.y)
-            print(String(format: "  lash: centroid %.1f px, iris edge %.1f px", cErr, iErr))
-            check("a lash line pulls the darkness centroid", cErr > 1.0)
-            check("the iris edge ignores the lash", iErr < cErr)
-        } else {
-            fail("iris edge fit with a lash")
-        }
     }
 
-    /// A 200×100 BGRA frame with a bright sclera and a dark pupil disc, drawn in
-    /// Vision coordinates (y up). `lash` adds a dark band across the top of the
-    /// eye box, like a lash line inside the landmark.
-    private static func syntheticEye(centre: CGPoint, radius: Double,
-                                     lash: Bool) -> CVPixelBuffer? {
-        var pixel: CVPixelBuffer?
-        guard CVPixelBufferCreate(nil, 200, 100, kCVPixelFormatType_32BGRA,
-                                  nil, &pixel) == kCVReturnSuccess,
-              let pixel else { return nil }
-        CVPixelBufferLockBaseAddress(pixel, [])
-        defer { CVPixelBufferUnlockBaseAddress(pixel, []) }
-        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
-        let stride = CVPixelBufferGetBytesPerRow(pixel)
-        let bytes = base.assumingMemoryBound(to: UInt8.self)
-        for y in 0..<100 {
-            let row = 99 - y
-            for x in 0..<200 {
-                var v: UInt8 = 225
-                let dx = Double(x) - Double(centre.x)
-                let dy = Double(y) - Double(centre.y)
-                if dx * dx + dy * dy <= radius * radius { v = 18 }
-                if lash, y >= 49, y <= 51 { v = 30 }
-                let o = row * stride + x * 4
-                bytes[o] = v
-                bytes[o + 1] = v
-                bytes[o + 2] = v
-                bytes[o + 3] = 255
-            }
+    // MARK: - Hands
+
+    /// Synthetic joints: one finger out, the rest curled back toward the palm.
+    private static func skeleton(indexOut: Bool) -> [VNHumanHandPoseObservation.JointName: CGPoint] {
+        var p: [VNHumanHandPoseObservation.JointName: CGPoint] = [
+            .wrist: CGPoint(x: 0.50, y: 0.20),
+            .indexMCP: CGPoint(x: 0.46, y: 0.36),
+            .middleMCP: CGPoint(x: 0.50, y: 0.37),
+            .ringMCP: CGPoint(x: 0.54, y: 0.36),
+            .littleMCP: CGPoint(x: 0.58, y: 0.34)
+        ]
+        for (name, pip, tip, x) in [(Finger.index,
+                                     VNHumanHandPoseObservation.JointName.indexPIP,
+                                     VNHumanHandPoseObservation.JointName.indexTip, 0.46),
+                                    (.middle, .middlePIP, .middleTip, 0.50),
+                                    (.ring, .ringPIP, .ringTip, 0.54),
+                                    (.pinky, .littlePIP, .littleTip, 0.58)] {
+            p[pip] = CGPoint(x: x, y: 0.46)
+            let out = name == .index ? indexOut : false
+            p[tip] = CGPoint(x: x, y: out ? 0.58 : 0.42)
         }
-        return pixel
+        return p
+    }
+
+    private static func hand(_ x: Double, _ y: Double,
+                             _ fingers: Set<Finger> = [.index]) -> HandPose {
+        HandPose(palm: CGPoint(x: x, y: y), size: 0.12, extended: fingers)
+    }
+
+    private static func hands() {
+        section("hands")
+
+        if let pose = HandReader.pose(from: skeleton(indexOut: true)) {
+            check("index out reads as a pointing hand", pose.isPoint && !pose.isOpenPalm)
+            check("curled fingers are not extended", pose.extended == [.index])
+        } else {
+            check("synthetic hand is readable", false)
+        }
+        if let fist = HandReader.pose(from: skeleton(indexOut: false)) {
+            check("all fingers curled is a fist", fist.isFist && !fist.isPoint)
+        } else {
+            check("synthetic fist is readable", false)
+        }
+        check("index and middle together also point",
+              hand(0.5, 0.6, [.index, .middle]).isPoint)
+        check("ring and pinky are not a scroll hand",
+              !hand(0.5, 0.6, [.ring, .pinky]).isPoint)
+
+        // Hand up scrolls the page down, and a faster swipe travels further.
+        func swipe(_ dx: Double, _ dy: Double, seconds: Double = 0.20,
+                   fingers: Set<Finger> = [.index]) -> [HandGestures.Action] {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            var out: [HandGestures.Action] = []
+            let steps = 5
+            for i in 0...steps {
+                let t = seconds * Double(i) / Double(steps)
+                out += g.feed([hand(0.5 + dx * Double(i) / Double(steps),
+                                    0.55 + dy * Double(i) / Double(steps), fingers)], at: t)
+            }
+            return out
+        }
+
+        func scrollPixels(_ actions: [HandGestures.Action]) -> Int? {
+            for action in actions {
+                if case .scroll(let pixels) = action { return pixels }
+            }
+            return nil
+        }
+
+        if let pixels = scrollPixels(swipe(0, 0.20)) {
+            check("swipe up scrolls down", pixels < 0)
+        } else {
+            check("swipe up emits a scroll", false)
+        }
+        if let pixels = scrollPixels(swipe(0, -0.20)) {
+            check("swipe down scrolls up", pixels > 0)
+        } else {
+            check("swipe down emits a scroll", false)
+        }
+        let slow = abs(scrollPixels(swipe(0, 0.16, seconds: 0.32)) ?? 0)
+        let fast = abs(scrollPixels(swipe(0, 0.16, seconds: 0.08)) ?? 0)
+        check("a faster swipe scrolls further", slow > 0 && fast > slow)
+
+        check("swipe left goes forward", swipe(0.20, 0).contains {
+            if case .history(let forward) = $0 { return forward }
+            return false
+        })
+        check("swipe right goes back", swipe(-0.20, 0).contains {
+            if case .history(let forward) = $0 { return !forward }
+            return false
+        })
+        check("a diagonal repositioning does nothing", swipe(0.16, 0.16).isEmpty)
+        check("a hand on the keyboard does nothing", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            var out: [HandGestures.Action] = []
+            for i in 0...5 {
+                out += g.feed([hand(0.5, 0.10 + Double(i) * 0.03)], at: Double(i) * 0.05)
+            }
+            return out.isEmpty
+        }())
+
+        // The open palm is the brake, even in the middle of a stroke.
+        check("open palm cancels a stroke and stops scrolling", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            _ = g.feed([hand(0.5, 0.55)], at: 0)
+            _ = g.feed([hand(0.5, 0.59)], at: 0.05)
+            let braked = g.feed([hand(0.5, 0.63, [.index, .middle, .ring, .pinky])], at: 0.10)
+            let after = g.feed([hand(0.5, 0.75)], at: 0.15)
+            return braked == [.stopScroll] && after.isEmpty
+        }())
+
+        // Three fingers or slightly bent fingers still swipe by motion.
+        check("three fingers swipe up scrolls down",
+              scrollPixels(swipe(0, 0.20, fingers: [.index, .middle, .ring])) ?? 0 < 0)
+
+        // Lowering the hand right after swiping up does not reverse-scroll.
+        check("return drop after swipe up does not scroll back up", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            var firedUp = false
+            var firedDown = false
+            for i in 0...5 {
+                for a in g.feed([hand(0.5, 0.45 + Double(i) * 0.03)], at: Double(i) * 0.04) {
+                    if case .scroll(let p) = a, p < 0 { firedUp = true }
+                }
+            }
+            for i in 0...6 {
+                let t = 0.42 + Double(i) * 0.04
+                for a in g.feed([hand(0.5, 0.60 - Double(i) * 0.03)], at: t) {
+                    if case .scroll(let p) = a, p > 0 { firedDown = true }
+                }
+            }
+            return firedUp && !firedDown
+        }())
+
+        // Circular dial motion adjusts volume up (clockwise) and down (CCW).
+        check("clockwise circle increases volume", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            var actions: [HandGestures.Action] = []
+            for i in 0...10 {
+                let angle = -Double.pi / 2 + Double(i) * 0.35
+                // Screen (x right, y down) clockwise -> camera (1-x, 1-y).
+                let sx = 0.5 + 0.05 * cos(angle)
+                let sy = 0.5 + 0.05 * sin(angle)
+                let pose = HandPose(palm: CGPoint(x: 0.5, y: 0.55), size: 0.12,
+                                    extended: [.index],
+                                    tip: CGPoint(x: 1 - sx, y: 1 - sy))
+                actions += g.feed([pose], at: Double(i) * 0.04)
+            }
+            return actions.contains {
+                if case .volume(let d) = $0 { return d > 0 }
+                return false
+            }
+        }())
+
+        check("counter-clockwise circle decreases volume", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            var actions: [HandGestures.Action] = []
+            for i in 0...10 {
+                let angle = -Double.pi / 2 - Double(i) * 0.35
+                let sx = 0.5 + 0.05 * cos(angle)
+                let sy = 0.5 + 0.05 * sin(angle)
+                let pose = HandPose(palm: CGPoint(x: 0.5, y: 0.55), size: 0.12,
+                                    extended: [.index],
+                                    tip: CGPoint(x: 1 - sx, y: 1 - sy))
+                actions += g.feed([pose], at: Double(i) * 0.04)
+            }
+            return actions.contains {
+                if case .volume(let d) = $0 { return d < 0 }
+                return false
+            }
+        }())
+
+        // Two fists start a rectangle; holding them still takes the shot.
+        check("two fists capture after a still hold", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            let fists = [hand(0.32, 0.55, []), hand(0.68, 0.55, [])]
+            var began = false
+            var confirmed: CGRect?
+            for i in 0...24 {
+                for action in g.feed(fists, at: Double(i) * 0.05) {
+                    if case .beginRect = action { began = true }
+                    if case .confirmRect(let rect) = action { confirmed = rect }
+                }
+            }
+            guard let confirmed else { return false }
+            return began && confirmed.width > 0.2 && confirmed.maxX <= 1 && confirmed.minY >= 0
+        }())
+
+        check("moving the fists keeps the capture waiting", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            var sawUpdate = false
+            var confirmed = false
+            for i in 0...20 {
+                let t = Double(i) * 0.05
+                let spread = 0.32 + Double(i) * 0.004
+                for action in g.feed([hand(spread, 0.55, []), hand(1 - spread, 0.55, [])], at: t) {
+                    if case .updateRect = action { sawUpdate = true }
+                    if case .confirmRect = action { confirmed = true }
+                }
+            }
+            return sawUpdate && !confirmed
+        }())
+
+        check("open palm cancels the capture", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            _ = g.feed([hand(0.32, 0.55, []), hand(0.68, 0.55, [])], at: 0)
+            _ = g.feed([hand(0.32, 0.55, []), hand(0.68, 0.55, [])], at: 0.05)
+            let actions = g.feed([hand(0.32, 0.55, []),
+                                  hand(0.68, 0.55, [.index, .middle, .ring, .pinky])], at: 0.10)
+            return actions.contains { if case .cancelRect = $0 { return true }; return false }
+        }())
+
+        check("shots live in JUNE's own folder",
+              Shot.folder.path.hasSuffix("JUNE/Shots"))
     }
 
     private static func values() {

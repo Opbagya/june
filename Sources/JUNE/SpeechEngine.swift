@@ -55,9 +55,23 @@ final class SpeechEngine {
         return 0.78
     }()
 
-    private let preferredLocale: Locale = {
+    static let localeUserDefaultsKey = "june.speech.locale"
+
+    static func supportedLocales() -> [Locale] {
+        SFSpeechRecognizer.supportedLocales()
+            .sorted { a, b in
+                let nameA = Locale.current.localizedString(forIdentifier: a.identifier) ?? a.identifier
+                let nameB = Locale.current.localizedString(forIdentifier: b.identifier) ?? b.identifier
+                return nameA.localizedCaseInsensitiveCompare(nameB) == .orderedAscending
+            }
+    }
+
+    private(set) var currentLocale: Locale = {
         if let raw = ProcessInfo.processInfo.environment["JUNE_LOCALE"] {
             return Locale(identifier: raw)
+        }
+        if let saved = UserDefaults.standard.string(forKey: SpeechEngine.localeUserDefaultsKey) {
+            return Locale(identifier: saved)
         }
         let current = Locale.current
         if current.language.languageCode?.identifier == "en" {
@@ -67,8 +81,20 @@ final class SpeechEngine {
     }()
 
     init() {
-        recognizer = SFSpeechRecognizer(locale: preferredLocale)
+        recognizer = SFSpeechRecognizer(locale: currentLocale)
             ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    }
+
+    func setLocale(_ locale: Locale) {
+        guard locale.identifier != currentLocale.identifier else { return }
+        currentLocale = locale
+        UserDefaults.standard.set(locale.identifier, forKey: Self.localeUserDefaultsKey)
+        recognizer = SFSpeechRecognizer(locale: locale)
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        if running {
+            stop()
+            start()
+        }
     }
 
     // MARK: - Lifecycle
@@ -134,7 +160,7 @@ final class SpeechEngine {
 
     @available(macOS 26.0, *)
     private func startModern() {
-        let localeChoice = preferredLocale
+        let localeChoice = currentLocale
         let hints = contextualStrings
 
         let runner = Task { [weak self] in

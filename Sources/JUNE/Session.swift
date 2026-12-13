@@ -20,6 +20,7 @@ final class Session {
     let hud = HUD()
     let gazeDot = GazeOverlay()
     let gaze = GazeTracker()
+    let hands = HandController()
     let journal = UndoJournal()
     let speech = SpeechEngine()
     lazy var actions = Actions(session: self)

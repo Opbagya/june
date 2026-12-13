@@ -112,11 +112,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the gaze dot is off or no calibration is stored yet.
         let needGaze = (GazeModelStore.exists && session.showGazeDot)
             || cameraPreview?.isVisible == true
+            || session.hands.enabled
         guard state.running, state.camera == .granted, needGaze else {
             stopGaze()
             return
         }
         session.gaze.reloadModel()
+
+        // Hand control rides the same camera frames on its own clock. It only
+        // needs the camera, not a calibration, so it works before setup is done.
+        session.gaze.onFrame = { [weak self] pixel, time in
+            self?.session.hands.process(pixel: pixel, at: time)
+        }
+        session.hands.onSay = { [weak self] text, style, hold, detail in
+            self?.session.hud.show(text, style: style, duration: hold, detail: detail)
+        }
 
         session.gaze.onGaze = { [weak self] point, found, _ in
             guard let self, self.state.running else { return }
@@ -148,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func stopGaze() {
         session.gaze.stop()
         session.gaze.onGaze = nil
+        session.gaze.onFrame = nil
         session.lastGaze = nil
         session.gazeDot.hide()
     }
@@ -484,6 +495,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 menu.addItem(gazeItem)
             }
 
+            let handsItem = NSMenuItem(title: "Hand Control",
+                                       action: #selector(toggleHands), keyEquivalent: "h")
+            handsItem.target = self
+            handsItem.state = session.hands.enabled ? .on : .off
+            menu.addItem(handsItem)
+
             let undo = NSMenuItem(title: "Undo Last Action",
                                   action: #selector(undoLast), keyEquivalent: "z")
             undo.target = self
@@ -502,6 +519,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previewItem.state = (cameraPreview?.isVisible == true) ? .on : .off
         menu.addItem(previewItem)
 
+        let langMenu = NSMenu()
+        let currentId = session.speech.currentLocale.identifier
+        for locale in SpeechEngine.supportedLocales() {
+            let title = Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
+            let item = NSMenuItem(title: title, action: #selector(selectSpeechLocale(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = locale
+            item.state = (locale.identifier == currentId) ? .on : .off
+            langMenu.addItem(item)
+        }
+        let langItem = NSMenuItem(title: "Speech Language", action: nil, keyEquivalent: "")
+        langItem.submenu = langMenu
+        menu.addItem(langItem)
+
         menu.addItem(.separator())
 
         let ax = NSMenuItem(title: "Accessibility Settings\u{2026}",
@@ -518,6 +549,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 action: #selector(openSpeech), keyEquivalent: "")
         speech.target = self
         menu.addItem(speech)
+
+        let screen = NSMenuItem(title: "Screen Recording Settings…",
+                                action: #selector(openScreenRecording), keyEquivalent: "")
+        screen.target = self
+        menu.addItem(screen)
+
+        let shots = NSMenuItem(title: "Show Screenshots Folder",
+                               action: #selector(showShots), keyEquivalent: "")
+        shots.target = self
+        menu.addItem(shots)
 
         menu.addItem(.separator())
 
@@ -600,6 +641,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusItem()
     }
 
+    /// Hand tracking only needs the camera, so it can be switched on before
+    /// calibration: turning it on also starts the camera when nothing else does.
+    @objc private func toggleHands() {
+        session.hands.enabled.toggle()
+        session.say(session.hands.enabled
+                    ? "Hand control on · point to scroll, two fists to capture"
+                    : "Hand control off",
+                    style: .info, hold: 2.4)
+        startGazeIfReady()
+        updateStatusItem()
+    }
+
+    @objc private func openScreenRecording() {
+        SystemSettings.open("Privacy_ScreenCapture")
+    }
+
+    @objc private func showShots() {
+        try? FileManager.default.createDirectory(at: Shot.folder,
+                                                 withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([Shot.folder])
+    }
+
     @objc private func toggleGazeDot() {
         session.showGazeDot.toggle()
         startGazeIfReady()
@@ -612,6 +675,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             session.say("Nothing to undo", style: .warn, hold: 1.6)
         }
+        updateStatusItem()
+    }
+
+    @objc private func selectSpeechLocale(_ sender: NSMenuItem) {
+        guard let locale = sender.representedObject as? Locale else { return }
+        session.speech.setLocale(locale)
         updateStatusItem()
     }
 

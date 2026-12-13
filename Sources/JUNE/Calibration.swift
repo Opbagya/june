@@ -340,18 +340,6 @@ final class CalibrationCanvas: NSView {
             }
         }
 
-        for (pupil, ring) in [(frame.leftPupil, frame.leftIris),
-                              (frame.rightPupil, frame.rightIris)] {
-            guard let pupil, let ring else { continue }
-            let oval = NSBezierPath(ovalIn: mapRect(
-                CGRect(x: pupil.x - ring.rx, y: pupil.y - ring.ry,
-                       width: ring.rx * 2, height: ring.ry * 2)))
-            oval.lineWidth = 1
-            oval.setLineDash([3, 2], count: 2, phase: 0)
-            NSColor.white.withAlphaComponent(0.55).setStroke()
-            oval.stroke()
-        }
-
         let stripY = videoRect.maxY + 6
         drawEyeCrop(frame.rightCropImage, at: NSPoint(x: cardRect.minX + 8, y: stripY), label: "R")
         drawEyeCrop(frame.leftCropImage, at: NSPoint(x: cardRect.minX + 92, y: stripY), label: "L")
