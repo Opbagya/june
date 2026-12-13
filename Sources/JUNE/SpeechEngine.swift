@@ -342,7 +342,7 @@ final class SpeechEngine {
         }
 
         if endSeconds <= finalizedEnd - 0.05 { return }
-        if let d = dispatched, abs(startSeconds - d.start) >= 0.25 {
+        if let d = dispatched, abs(startSeconds - d.start) >= 0.65 {
             dispatched = nil
         }
 
@@ -378,15 +378,32 @@ final class SpeechEngine {
             if matched < dWords.count && clean == dWords[matched] {
                 matched += 1
                 if matched == dWords.count {
-                    return tokens[(idx + 1)...].joined(separator: " ")
+                    let rest = Array(tokens[(idx + 1)...])
+                    if rest.count == 1,
+                       let lastWord = dWords.last,
+                       lastWord.count >= 5 {
+                        let tail = rest[0].lowercased().filter { $0.isLetter || $0.isNumber }
+                        if tail.count >= 2, lastWord.hasPrefix(tail) {
+                            return ""
+                        }
+                    }
+                    return rest.joined(separator: " ")
                 }
             } else {
                 break
             }
         }
         if matched == dWords.count { return "" }
-        // Same utterance still stabilizing punctuation/casing -> suppress repeat.
-        if Self.comparableWords(raw) == dWords { return "" }
+        // Same utterance with a trailing partial-word revision or stutter -> suppress repeat.
+        let rawWords = Self.comparableWords(raw)
+        if rawWords == dWords { return "" }
+        if rawWords.count == dWords.count,
+           dWords.count >= 2,
+           rawWords.dropLast() == dWords.dropLast(),
+           let prevLast = dWords.last, let curLast = rawWords.last,
+           (prevLast.hasPrefix(curLast) || curLast.hasPrefix(prevLast)) {
+            return ""
+        }
         return raw
     }
 
@@ -410,6 +427,20 @@ final class SpeechEngine {
         while let first = s.first, leading.contains(first) {
             s.removeFirst()
             s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return stripTrailingWordEcho(s)
+    }
+
+    /// Speech models occasionally leave a clipped prefix of the just-finished
+    /// word at the tail ("open Brave Browser brow"). Drop that echo token when
+    /// it immediately follows a longer word with the same prefix.
+    static func stripTrailingWordEcho(_ s: String) -> String {
+        let tokens = s.split(separator: " ", omittingEmptySubsequences: true)
+        guard tokens.count >= 2 else { return s }
+        let prev = tokens[tokens.count - 2].lowercased().filter { $0.isLetter || $0.isNumber }
+        let last = tokens[tokens.count - 1].lowercased().filter { $0.isLetter || $0.isNumber }
+        if prev.count >= 5, last.count >= 2, last.count < prev.count, prev.hasPrefix(last) {
+            return tokens.dropLast().joined(separator: " ")
         }
         return s
     }

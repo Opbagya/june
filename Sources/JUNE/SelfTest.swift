@@ -204,6 +204,11 @@ enum SelfTest {
     // MARK: - Dictation
 
     private static func dictation() {
+        check("trailing echo word is stripped",
+              SpeechEngine.sanitized("open Brave Browser brow") == "open Brave Browser")
+        check("legitimate short final word is kept",
+              SpeechEngine.sanitized("scroll down now") == "scroll down now")
+
         section("dictation")
 
         expectEdit("scratch that") { if case .back = $0 { return true }; return false }
@@ -632,7 +637,8 @@ enum SelfTest {
         check("three fingers swipe up scrolls down",
               scrollPixels(swipe(0, 0.20, fingers: [.index, .middle, .ring])) ?? 0 < 0)
 
-        // Lowering the hand right after swiping up does not reverse-scroll.
+        // Lowering the hand right after swiping up (even with a brief apex
+        // hesitation) does not reverse-scroll.
         check("return drop after swipe up does not scroll back up", {
             let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
             var firedUp = false
@@ -642,8 +648,11 @@ enum SelfTest {
                     if case .scroll(let p) = a, p < 0 { firedUp = true }
                 }
             }
+            // Brief 0.18s hesitation at the apex before dropping back down.
+            _ = g.feed([hand(0.5, 0.60)], at: 0.36)
+            _ = g.feed([hand(0.5, 0.60)], at: 0.54)
             for i in 0...6 {
-                let t = 0.42 + Double(i) * 0.04
+                let t = 0.58 + Double(i) * 0.04
                 for a in g.feed([hand(0.5, 0.60 - Double(i) * 0.03)], at: t) {
                     if case .scroll(let p) = a, p > 0 { firedDown = true }
                 }
@@ -651,86 +660,42 @@ enum SelfTest {
             return firedUp && !firedDown
         }())
 
-        // Circular dial motion adjusts volume up (clockwise) and down (CCW).
-        check("clockwise circle increases volume", {
+        // Relaxing/closing fingers while lowering your hand never fires a scroll.
+        check("curled hand return does not trigger reverse scroll", {
             let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
-            var actions: [HandGestures.Action] = []
-            for i in 0...10 {
-                let angle = -Double.pi / 2 + Double(i) * 0.35
-                // Screen (x right, y down) clockwise -> camera (1-x, 1-y).
-                let sx = 0.5 + 0.05 * cos(angle)
-                let sy = 0.5 + 0.05 * sin(angle)
-                let pose = HandPose(palm: CGPoint(x: 0.5, y: 0.55), size: 0.12,
-                                    extended: [.index],
-                                    tip: CGPoint(x: 1 - sx, y: 1 - sy))
-                actions += g.feed([pose], at: Double(i) * 0.04)
+            var firedDown = false
+            for i in 0...5 {
+                _ = g.feed([hand(0.5, 0.45 + Double(i) * 0.03, [.index])], at: Double(i) * 0.04)
             }
-            return actions.contains {
-                if case .volume(let d) = $0 { return d > 0 }
-                return false
-            }
-        }())
-
-        check("counter-clockwise circle decreases volume", {
-            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
-            var actions: [HandGestures.Action] = []
-            for i in 0...10 {
-                let angle = -Double.pi / 2 - Double(i) * 0.35
-                let sx = 0.5 + 0.05 * cos(angle)
-                let sy = 0.5 + 0.05 * sin(angle)
-                let pose = HandPose(palm: CGPoint(x: 0.5, y: 0.55), size: 0.12,
-                                    extended: [.index],
-                                    tip: CGPoint(x: 1 - sx, y: 1 - sy))
-                actions += g.feed([pose], at: Double(i) * 0.04)
-            }
-            return actions.contains {
-                if case .volume(let d) = $0 { return d < 0 }
-                return false
-            }
-        }())
-
-        // Two fists start a rectangle; holding them still takes the shot.
-        check("two fists capture after a still hold", {
-            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
-            let fists = [hand(0.32, 0.55, []), hand(0.68, 0.55, [])]
-            var began = false
-            var confirmed: CGRect?
-            for i in 0...24 {
-                for action in g.feed(fists, at: Double(i) * 0.05) {
-                    if case .beginRect = action { began = true }
-                    if case .confirmRect(let rect) = action { confirmed = rect }
+            for i in 0...6 {
+                for a in g.feed([hand(0.5, 0.60 - Double(i) * 0.03, [])], at: 0.40 + Double(i) * 0.04) {
+                    if case .scroll(let p) = a, p > 0 { firedDown = true }
                 }
             }
-            guard let confirmed else { return false }
-            return began && confirmed.width > 0.2 && confirmed.maxX <= 1 && confirmed.minY >= 0
+            return !firedDown
         }())
 
-        check("moving the fists keeps the capture waiting", {
+        // A deliberate hold (>= 0.6s) lets the user reverse scroll direction cleanly.
+        check("deliberate pause allows reversing scroll direction", {
             let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
-            var sawUpdate = false
-            var confirmed = false
-            for i in 0...20 {
-                let t = Double(i) * 0.05
-                let spread = 0.32 + Double(i) * 0.004
-                for action in g.feed([hand(spread, 0.55, []), hand(1 - spread, 0.55, [])], at: t) {
-                    if case .updateRect = action { sawUpdate = true }
-                    if case .confirmRect = action { confirmed = true }
+            var firedUp = false
+            var firedDown = false
+            for i in 0...5 {
+                for a in g.feed([hand(0.5, 0.45 + Double(i) * 0.03)], at: Double(i) * 0.04) {
+                    if case .scroll(let p) = a, p < 0 { firedUp = true }
                 }
             }
-            return sawUpdate && !confirmed
+            // Hold still for 0.65s
+            for i in 0...6 {
+                _ = g.feed([hand(0.5, 0.60)], at: 0.40 + Double(i) * 0.11)
+            }
+            for i in 0...5 {
+                for a in g.feed([hand(0.5, 0.60 - Double(i) * 0.03)], at: 1.10 + Double(i) * 0.04) {
+                    if case .scroll(let p) = a, p > 0 { firedDown = true }
+                }
+            }
+            return firedUp && firedDown
         }())
-
-        check("open palm cancels the capture", {
-            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
-            _ = g.feed([hand(0.32, 0.55, []), hand(0.68, 0.55, [])], at: 0)
-            _ = g.feed([hand(0.32, 0.55, []), hand(0.68, 0.55, [])], at: 0.05)
-            let actions = g.feed([hand(0.32, 0.55, []),
-                                  hand(0.68, 0.55, [.index, .middle, .ring, .pinky])], at: 0.10)
-            return actions.contains { if case .cancelRect = $0 { return true }; return false }
-        }())
-
-        check("shots live in JUNE's own folder",
-              Shot.folder.path.hasSuffix("JUNE/Shots"))
     }
 
     private static func values() {

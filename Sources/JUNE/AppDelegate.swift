@@ -233,6 +233,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func wireSpeech() {
         session.speech.onPartial = { [weak self] text, now in
             guard let self, self.session.listening else { return }
+            if let acted = self.earlyActed,
+               Date().timeIntervalSince(acted.at) < 1.8 {
+                let norm = Grammar.normalize(text)
+                if norm == acted.normalized || norm.hasPrefix(acted.normalized + " ") {
+                    return
+                }
+            }
             self.session.lastHeard = text
             self.session.hud.live(text)
             self.scheduleEarlyActIfReady(text, at: now)
@@ -246,7 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let normalized = Grammar.normalize(text)
             if let acted = self.earlyActed,
                Date().timeIntervalSince(acted.at) < 2.2,
-               acted.normalized == normalized {
+               acted.normalized == normalized || normalized.hasPrefix(acted.normalized + " ") {
                 self.earlyActed = nil
                 return
             }
@@ -550,16 +557,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speech.target = self
         menu.addItem(speech)
 
-        let screen = NSMenuItem(title: "Screen Recording Settings…",
-                                action: #selector(openScreenRecording), keyEquivalent: "")
-        screen.target = self
-        menu.addItem(screen)
-
-        let shots = NSMenuItem(title: "Show Screenshots Folder",
-                               action: #selector(showShots), keyEquivalent: "")
-        shots.target = self
-        menu.addItem(shots)
-
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: "Quit JUNE", action: #selector(quitJUNE), keyEquivalent: "q")
@@ -646,21 +643,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleHands() {
         session.hands.enabled.toggle()
         session.say(session.hands.enabled
-                    ? "Hand control on · point to scroll, two fists to capture"
+                    ? "Hand control on · swipe to scroll or turn pages"
                     : "Hand control off",
                     style: .info, hold: 2.4)
         startGazeIfReady()
         updateStatusItem()
-    }
-
-    @objc private func openScreenRecording() {
-        SystemSettings.open("Privacy_ScreenCapture")
-    }
-
-    @objc private func showShots() {
-        try? FileManager.default.createDirectory(at: Shot.folder,
-                                                 withIntermediateDirectories: true)
-        NSWorkspace.shared.activateFileViewerSelecting([Shot.folder])
     }
 
     @objc private func toggleGazeDot() {

@@ -19,6 +19,7 @@ final class HUD {
     }
 
     private let panel: NSPanel
+    private let container = NSView(frame: .zero)
     private let glass: NSVisualEffectView
     private let dotView = NSView(frame: .zero)
     private let label = NSTextField(labelWithString: "")
@@ -36,11 +37,12 @@ final class HUD {
         glass.blendingMode = .behindWindow
         glass.state = .active
         glass.appearance = NSAppearance(named: .darkAqua)
+        glass.alphaValue = 0.55
         glass.wantsLayer = true
         glass.layer?.cornerRadius = 7
         glass.layer?.borderWidth = 1
-        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
-        glass.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 0.74).cgColor
+        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        glass.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 0.34).cgColor
         glass.layer?.masksToBounds = true
 
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
@@ -56,7 +58,7 @@ final class HUD {
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        panel.contentView = glass
+        panel.contentView = container
 
         dotView.wantsLayer = true
         dotView.layer?.cornerRadius = dotSize / 2
@@ -66,8 +68,9 @@ final class HUD {
         label.cell?.wraps = false
         label.cell?.usesSingleLineMode = true
 
-        glass.addSubview(dotView)
-        glass.addSubview(label)
+        container.addSubview(glass)
+        container.addSubview(dotView)
+        container.addSubview(label)
     }
 
     // MARK: - Public
@@ -139,7 +142,8 @@ final class HUD {
         let x = min(max(vf.minX + 8, vf.midX - width / 2), vf.maxX - width - 8)
         let y = vf.maxY - height - 4
 
-        glass.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        container.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        glass.frame = container.bounds
         dotView.frame = NSRect(x: padH, y: round((height - dotSize) / 2),
                                width: dotSize, height: dotSize)
         let textX = padH + dotSize + dotGap
