@@ -27,10 +27,6 @@ struct HandPose {
     var isPoint: Bool {
         extended == [.index] || extended == [.middle] || extended == [.index, .middle]
     }
-    /// Active swipe eligibility: 1, 2, or 3 extended fingers (tolerant of count
-    /// or slight bend), while an open palm brakes and a closed/relaxed hand
-    /// resets safely without triggering a reverse swipe.
-    var canSwipe: Bool { !isOpenPalm && !extended.isEmpty }
 }
 
 /// Turns Vision's joint dictionary into a `HandPose`. Pure, so the self-test can
@@ -49,8 +45,6 @@ enum HandReader {
     ]
 
     static func pose(from points: [VNHumanHandPoseObservation.JointName: CGPoint]) -> HandPose? {
-        guard let wrist = points[.wrist], let knuckle = points[.middleMCP] else { return nil }
-
         var sx = 0.0
         var sy = 0.0
         var n = 0
@@ -60,30 +54,42 @@ enum HandReader {
             sy += p.y
             n += 1
         }
-        guard n >= 3 else { return nil }
-
-        var extended: Set<Finger> = []
-        for (finger, pip, tip) in fingers {
-            guard let a = points[pip], let b = points[tip] else { continue }
-            // A finger is out when its tip has moved clearly past the joint
-            // before it, measured from the wrist, *and* is still heading the
-            // same way. Ratios, not pixels, because the hand's size in frame
-            // changes with distance. The direction check keeps a hand held
-            // upside down (tip far from wrist, but curled back) from reading as
-            // an open palm.
-            let vx = b.x - wrist.x
-            let vy = b.y - wrist.y
-            let ux = a.x - wrist.x
-            let uy = a.y - wrist.y
-            let vLen = hypot(vx, vy)
-            let uLen = hypot(ux, uy)
-            guard uLen > 1e-6, vLen > 1e-6 else { continue }
-            let cos = (vx * ux + vy * uy) / (vLen * uLen)
-            if vLen > uLen * 1.07, cos > 0.45 { extended.insert(finger) }
+        // Vision frequently drops .wrist or .middleMCP near frame edges or
+        // during fast flicks while still tracking 10+ finger joints; fall back
+        // to the centroid of all recognized joints instead of dropping the hand.
+        if n < 2 {
+            guard points.count >= 3 else { return nil }
+            sx = points.values.reduce(0.0) { $0 + $1.x }
+            sy = points.values.reduce(0.0) { $0 + $1.y }
+            n = points.count
         }
 
-        let size = hypot(knuckle.x - wrist.x, knuckle.y - wrist.y)
-        guard size > 0.008 else { return nil }
+        var extended: Set<Finger> = []
+        if let wrist = points[.wrist] {
+            for (finger, pip, tip) in fingers {
+                guard let a = points[pip], let b = points[tip] else { continue }
+                // A finger is out when its tip has moved clearly past the joint
+                // before it, measured from the wrist, *and* is still heading the
+                // same way.
+                let vx = b.x - wrist.x
+                let vy = b.y - wrist.y
+                let ux = a.x - wrist.x
+                let uy = a.y - wrist.y
+                let vLen = hypot(vx, vy)
+                let uLen = hypot(ux, uy)
+                guard uLen > 1e-6, vLen > 1e-6 else { continue }
+                let cos = (vx * ux + vy * uy) / (vLen * uLen)
+                if vLen > uLen * 1.15, cos > 0.60 { extended.insert(finger) }
+            }
+        }
+
+        let size: Double
+        if let wrist = points[.wrist], let knuckle = points[.middleMCP] {
+            size = hypot(knuckle.x - wrist.x, knuckle.y - wrist.y)
+            guard size > 0.008 else { return nil }
+        } else {
+            size = 0.12
+        }
 
         let tip = points[.indexTip] ?? points[.middleTip]
         return HandPose(palm: CGPoint(x: sx / Double(n), y: sy / Double(n)),
@@ -107,12 +113,16 @@ final class HandGestures {
         case history(forward: Bool)
     }
 
-    /// A hand below this line is on the keyboard, not gesturing.
-    static let raiseLine = 0.22
-    /// Frame heights a hand must travel before it counts as a swipe.
-    static let minTravel = 0.065
+    /// A hand at the very bottom edge is resting/typing, not gesturing.
+    static let raiseLine = 0.06
+    /// Frame heights a hand must travel before it counts as a vertical scroll.
+    static let minTravel = 0.08
     static let maxStroke = 0.65          // seconds; longer is a slow drift, not a swipe
-    static let minSpeed = 0.22           // frame heights per second
+    static let minSpeed = 0.25           // frame heights per second
+    /// Horizontal page forward/back requires a wider, faster sweep so wrist
+    /// turns at the end of a vertical scroll never trigger Back/Forward.
+    static let minHorizontalTravel = 0.16
+    static let minHorizontalSpeed = 0.45
     /// Per-sample movement under this is a hand being held, not moved, so the
     /// stroke anchor is re-taken from here.
     static let still = 0.006
@@ -120,7 +130,7 @@ final class HandGestures {
     static let cooldown = 0.36           // seconds between gestures
     /// Suppress opposite-direction return strokes (e.g. lowering the hand after
     /// swiping up) so resetting your hand never reverses the scroll.
-    static let reboundWindow = 1.25
+    static let reboundWindow = 1.35
     static let reboundPauseStill = 0.55
 
     /// Camera point → screen point, y down. The camera is unmirrored, so a
@@ -132,12 +142,14 @@ final class HandGestures {
         var prevPalm: CGPoint
         var strokeStart: (t: TimeInterval, p: CGPoint)?
         var stillSince: TimeInterval?
+        var openCount = 0
         var lastSeen: TimeInterval
     }
 
     private var trails: [Trail] = []
     private var cooldownUntil: TimeInterval = 0
-    private var lastSwipe: (horizontal: Bool, positive: Bool, at: TimeInterval)?
+    private var lastVerticalSwipe: (positive: Bool, at: TimeInterval)?
+    private var lastHorizontalSwipe: (positive: Bool, at: TimeInterval)?
 
     init(toScreen: @escaping (CGPoint) -> CGPoint) {
         self.toScreen = toScreen
@@ -146,20 +158,23 @@ final class HandGestures {
     func reset() {
         trails.removeAll()
         cooldownUntil = 0
-        lastSwipe = nil
+        lastVerticalSwipe = nil
+        lastHorizontalSwipe = nil
     }
 
     func feed(_ poses: [HandPose], at t: TimeInterval) -> [Action] {
         updateTrails(poses, at: t)
 
-        // The open palm is the brake: immediately stop any active scroll,
-        // forget any stroke in progress, and block swipes while it is shown.
-        if poses.contains(where: { $0.isOpenPalm }) {
+        // Open palm brake: only trigger when a hand holds an open palm facing
+        // the camera (not a single motion-blurred frame during a fast flick).
+        if trails.contains(where: { $0.openCount >= 2 }) {
             for i in trails.indices {
                 trails[i].strokeStart = nil
                 trails[i].stillSince = nil
             }
-            lastSwipe = nil
+            lastVerticalSwipe = nil
+            lastHorizontalSwipe = nil
+            cooldownUntil = max(cooldownUntil, t + 0.55)
             return [.stopScroll]
         }
 
@@ -167,8 +182,7 @@ final class HandGestures {
 
         for i in trails.indices {
             let trail = trails[i]
-            guard trail.pose.canSwipe,
-                  trail.pose.palm.y > Self.raiseLine,
+            guard trail.pose.palm.y > Self.raiseLine,
                   let start = trail.strokeStart else { continue }
 
             let dx = trail.pose.palm.x - start.p.x
@@ -193,54 +207,60 @@ final class HandGestures {
                 let since = trail.stillSince ?? t
                 trails[i].stillSince = since
                 if t - since >= Self.reboundPauseStill {
-                    lastSwipe = nil
+                    lastVerticalSwipe = nil
+                    lastHorizontalSwipe = nil
                 }
                 trails[i].strokeStart = (t, trail.pose.palm)
                 continue
             }
             if let since = trail.stillSince, t - since >= Self.reboundPauseStill {
-                lastSwipe = nil
+                lastVerticalSwipe = nil
+                lastHorizontalSwipe = nil
             }
             trails[i].stillSince = nil
 
             let speed = travel / dt
-            guard speed >= Self.minSpeed, travel >= Self.minTravel else { continue }
-
             let horizontal = abs(dx) > abs(dy) * Self.dominance
             let vertical = abs(dy) > abs(dx) * Self.dominance
             guard horizontal || vertical else { continue }   // diagonal: repositioning
 
-            let positive = vertical ? (dy > 0) : (dx > 0)
-            if let last = lastSwipe,
-               t - last.at < Self.reboundWindow,
-               last.horizontal == horizontal,
-               last.positive != positive {
-                // Rebound / return drop after a swipe: ignore it instead of
-                // reversing the scroll or page jump.
-                trails[i].strokeStart = (t, trail.pose.palm)
-                continue
-            }
-
-            let action: Action
             if vertical {
-                // A faster swipe scrolls further: the amount is the user's
-                // speed, only the delivery is ours. Hand up (dy > 0, y-up
-                // frame) scrolls the page down, matching a trackpad with
-                // natural scrolling.
+                guard speed >= Self.minSpeed, travel >= Self.minTravel else { continue }
+                let positive = dy > 0
+                if let last = lastVerticalSwipe,
+                   t - last.at < Self.reboundWindow,
+                   last.positive != positive {
+                    trails[i].strokeStart = (t, trail.pose.palm)
+                    continue
+                }
+                lastVerticalSwipe = (positive: positive, at: t)
                 let amount = min(1600, max(140, speed * 900))
-                action = .scroll(pixels: Int((dy > 0 ? -amount : amount).rounded()))
+                let action = Action.scroll(pixels: Int((positive ? -amount : amount).rounded()))
+                cooldownUntil = t + Self.cooldown
+                for j in trails.indices {
+                    trails[j].strokeStart = nil
+                    trails[j].stillSince = nil
+                }
+                return [action]
             } else {
-                // Camera is unmirrored: larger x is the user's left, and the
-                // request was left = forward.
-                action = .history(forward: dx > 0)
+                guard speed >= Self.minHorizontalSpeed,
+                      travel >= Self.minHorizontalTravel else { continue }
+                let positive = dx > 0
+                if let last = lastHorizontalSwipe,
+                   t - last.at < Self.reboundWindow,
+                   last.positive != positive {
+                    trails[i].strokeStart = (t, trail.pose.palm)
+                    continue
+                }
+                lastHorizontalSwipe = (positive: positive, at: t)
+                let action = Action.history(forward: positive)
+                cooldownUntil = t + Self.cooldown
+                for j in trails.indices {
+                    trails[j].strokeStart = nil
+                    trails[j].stillSince = nil
+                }
+                return [action]
             }
-            lastSwipe = (horizontal: horizontal, positive: positive, at: t)
-            cooldownUntil = t + Self.cooldown
-            for j in trails.indices {
-                trails[j].strokeStart = nil
-                trails[j].stillSince = nil
-            }
-            return [action]
         }
 
         return []
@@ -254,7 +274,7 @@ final class HandGestures {
 
         for pose in poses {
             var best: Int?
-            var bestDistance = 0.22
+            var bestDistance = 0.28
             for (i, trail) in remaining.enumerated() {
                 let d = hypot(trail.pose.palm.x - pose.palm.x,
                               trail.pose.palm.y - pose.palm.y)
@@ -272,32 +292,31 @@ final class HandGestures {
                 } else {
                     trail.stillSince = nil
                 }
-                // A stroke starts when an active pointing hand is raised and
-                // cooldown has ended (never mid-follow-through of the last swipe).
-                // Relaxing/closing fingers or lowering below raiseLine resets
-                // the stroke cleanly.
-                if !pose.canSwipe || pose.palm.y <= Self.raiseLine || t < cooldownUntil {
+                // Only count open palm when held relatively steady (not fast flick blur).
+                trail.openCount = (pose.isOpenPalm && step < 0.05) ? (trail.openCount + 1) : 0
+
+                if pose.palm.y <= Self.raiseLine || t < cooldownUntil {
                     trail.strokeStart = nil
                     if pose.palm.y <= Self.raiseLine {
-                        lastSwipe = nil
+                        lastVerticalSwipe = nil
+                        lastHorizontalSwipe = nil
                     }
                 } else if trail.strokeStart == nil {
                     trail.strokeStart = (t, pose.palm)
                 }
                 next.append(trail)
             } else {
-                let eligible = pose.canSwipe && pose.palm.y > Self.raiseLine && t >= cooldownUntil
+                let eligible = pose.palm.y > Self.raiseLine && t >= cooldownUntil
                 next.append(Trail(pose: pose,
                                   prevPalm: pose.palm,
                                   strokeStart: eligible ? (t, pose.palm) : nil,
                                   stillSince: t,
+                                  openCount: pose.isOpenPalm ? 1 : 0,
                                   lastSeen: t))
             }
         }
 
         // A single missed detection should not throw away a stroke in progress.
-        // Unmatched trails linger, stale, for a quarter of a second: too short
-        // to fire a gesture (their pose never advances), long enough to rejoin.
         for trail in remaining where t - trail.lastSeen <= 0.25 {
             next.append(trail)
         }
@@ -329,7 +348,7 @@ final class HandSensor {
         return observations.compactMap { observation in
             var points: [VNHumanHandPoseObservation.JointName: CGPoint] = [:]
             guard let recognized = try? observation.recognizedPoints(.all) else { return nil }
-            for (name, point) in recognized where point.confidence > 0.3 {
+            for (name, point) in recognized where point.confidence > 0.2 {
                 points[name] = point.location
             }
             return HandReader.pose(from: points)

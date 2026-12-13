@@ -618,19 +618,32 @@ enum SelfTest {
             let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
             var out: [HandGestures.Action] = []
             for i in 0...5 {
-                out += g.feed([hand(0.5, 0.10 + Double(i) * 0.03)], at: Double(i) * 0.05)
+                out += g.feed([hand(0.5, 0.01 + Double(i) * 0.008)], at: Double(i) * 0.05)
             }
             return out.isEmpty
         }())
 
-        // The open palm is the brake, even in the middle of a stroke.
+        // The open palm is the brake when held steady across 2 frames.
         check("open palm cancels a stroke and stops scrolling", {
             let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
             _ = g.feed([hand(0.5, 0.55)], at: 0)
             _ = g.feed([hand(0.5, 0.59)], at: 0.05)
-            let braked = g.feed([hand(0.5, 0.63, [.index, .middle, .ring, .pinky])], at: 0.10)
-            let after = g.feed([hand(0.5, 0.75)], at: 0.15)
+            _ = g.feed([hand(0.5, 0.63, [.index, .middle, .ring, .pinky])], at: 0.10)
+            let braked = g.feed([hand(0.5, 0.63, [.index, .middle, .ring, .pinky])], at: 0.14)
+            let after = g.feed([hand(0.5, 0.75)], at: 0.18)
             return braked == [.stopScroll] && after.isEmpty
+        }())
+
+        // A horizontal or vertical swipe at chest/shoulder height still works.
+        check("chest-level horizontal swipe works", {
+            let g = HandGestures { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+            var fired = false
+            for i in 0...5 {
+                for a in g.feed([hand(0.30 + Double(i) * 0.04, 0.12)], at: Double(i) * 0.04) {
+                    if case .history(true) = a { fired = true }
+                }
+            }
+            return fired
         }())
 
         // Three fingers or slightly bent fingers still swipe by motion.

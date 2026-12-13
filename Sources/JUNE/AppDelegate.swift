@@ -113,7 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let needGaze = (GazeModelStore.exists && session.showGazeDot)
             || cameraPreview?.isVisible == true
             || session.hands.enabled
-        guard state.running, state.camera == .granted, needGaze else {
+        let allowBeforeStart = session.hands.enabled && onboarding?.window?.isVisible != true
+        guard calibration == nil, state.camera == .granted, needGaze, (state.running || allowBeforeStart) else {
             stopGaze()
             return
         }
