@@ -324,6 +324,26 @@ enum SelfTest {
         check("eye-only features (no head pose)",
               GazeModel.dimension == GazeFeatures.dimension && GazeModel.dimension == 57)
         check("old models are refused", GazeModel.schema == 7)
+
+        // The mapping the live dot uses. new-base-v2 means: extent from the
+        // calibration samples, ridge model applied directly, and the reported
+        // error is the model's own RMS — no correction layer.
+        let baseEnv = ProcessInfo.processInfo.environment["JUNE_GAZE_BASE"]
+        check("new-base-v2 is the default gaze mapping",
+              baseEnv == nil ? GazeTracker.gazeBaseName == "v2"
+                             : GazeTracker.gazeBaseName == "v031")
+        check("pipeline signature names finder and mapping",
+              GazeTracker.pipelineName ==
+              "\(GazeTracker.pupilFinderName)+\(GazeTracker.gazeBaseName)")
+        let v2Extent = GazeExtent.default
+        check("new-base-v2 extent defaults restored",
+              v2Extent.minX == 0.30 && v2Extent.maxX == 0.70 &&
+              v2Extent.minY == 0.34 && v2Extent.maxY == 0.68)
+        let identityRMS = GazeCorrection.rms(samples: samples, model: fit.model,
+                                             correction: .identity)
+        check("v2 error is the model's own RMS",
+              abs(identityRMS - fit.rms) < 1e-9)
+
         check("too few samples are refused",
               GazeModel.fit(Array(samples.prefix(20))) == nil)
 

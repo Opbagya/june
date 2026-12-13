@@ -4,7 +4,7 @@ A local, hands-free layer for macOS. Speak, glance, and the Mac does the rest.
 
 No account, no cloud, no recordings. One small menu-bar process.
 
-> Status: `0.34` — voice control, tabs, windows, menus, system values, dictation
+> Status: `0.35` — voice control, tabs, windows, menus, system values, dictation
 > and eye-tracked pointing are working. Gaze moves a small dot; `open`, `okay`,
 > `click` and `right click` act exactly where you are looking. Gaze accuracy is
 > back to the pure `new-base-v3` baseline, with supervised calibration so the
@@ -99,7 +99,11 @@ The eye-tracking setup is a full-screen white canvas with **one test** of
   beyond what your eyes can do, it still counts when you are looking as far as
   you can that way — you never get stuck on one ring.
 
-Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). The mapping is the pure `new-base-v3` baseline: no hidden edge-pull, no background posture drift. Say **recenter gaze** for a single, explicit nudge if you have moved the laptop.
+Once calibrated and started, JUNE runs gaze tracking live in the background and shows a tiny click-through deep-pine gaze dot across your desktop (toggleable from the menu bar). The mapping is the **`new-base-v2` accuracy math** (`7cdbc0e`): the extent is estimated from your calibration samples, the ridge model is applied directly, and the error JUNE reports is the model's own RMS. There is no correction layer scaling the prediction per direction, and no hidden edge-pull or background posture drift.
+
+### Gaze mapping (`JUNE_GAZE_BASE`)
+
+`new-base-v2` is the default. `JUNE_GAZE_BASE=v031` switches to the v0.31 mapping — a supervised extent while calibrating, the plausibility gate on ring samples, and a calibration-truth correction that scales each direction — for a side-by-side comparison. The pupil finder and the mapping are both recorded with the stored model, and a model from one pipeline is discarded by the other, so switching costs one calibration rather than silently mixing.
 
 The **Camera Preview** (menu bar, or `P` during calibration) shows what JUNE is reading: the camera frame with the face, nose and eye contours, a red pupil dot, an **amber ray from each pupil** in the direction the eye is looking, two magnified **eye crops** at real camera resolution, and — when the iris experiment is on — a dashed ring on the fitted iris edge. These are readouts only; they never feed the model.
 

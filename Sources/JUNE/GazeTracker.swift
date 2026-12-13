@@ -259,6 +259,21 @@ enum GazeFeatures {
     static let minimumSamples = 45
 }
 
+/// Which mapping turns the fitted model into the live dot.
+///
+/// `.v2` is the `new-base-v2` accuracy math (`7cdbc0e`): the extent is estimated
+/// from the calibration samples, the ridge model is applied directly, and the
+/// reported error is the model's own RMS.
+///
+/// `.v031` is the mapping added in v0.31: a supervised extent while calibrating,
+/// a calibration-truth correction that scales the prediction per direction, and
+/// a plausibility gate on which ring samples are accepted. It is kept because it
+/// is the honest alternative, not because it is in use.
+enum GazeBase {
+    case v2
+    case v031
+}
+
 /// A linear model from eye appearance and extent-normalized pupil geometry to screen space.
 struct GazeModel {
 
@@ -452,7 +467,7 @@ enum GazeModelStore {
     private static let keyN = "june.gaze.frames"
     private static let keyError = "june.gaze.error"
     private static let keyCorrection = "june.gaze.correction"
-    private static let keyFinder = "june.gaze.finder"
+    private static let keyPipeline = "june.gaze.pipeline"
 
     static var exists: Bool {
         guard UserDefaults.standard.integer(forKey: keySchema) == GazeModel.schema else {
@@ -497,7 +512,7 @@ enum GazeModelStore {
         }
         UserDefaults.standard.set(frames, forKey: keyN)
         UserDefaults.standard.set(error, forKey: keyError)
-        UserDefaults.standard.set(GazeTracker.pupilFinderName, forKey: keyFinder)
+        UserDefaults.standard.set(GazeTracker.pipelineName, forKey: keyPipeline)
     }
 
     static func loadCorrection() -> GazeCorrection {
@@ -510,7 +525,7 @@ enum GazeModelStore {
 
     static func clear() {
         for key in [keySchema, keyX, keyY, keyExtent, keyN, keyError, keyCorrection,
-                    keyFinder, "june.gaze.posture", "june.gaze.biasX", "june.gaze.biasY"] {
+                    keyPipeline, "june.gaze.posture", "june.gaze.biasX", "june.gaze.biasY"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -523,13 +538,14 @@ enum GazeModelStore {
         clear()
     }
 
-    /// A model fitted from one pupil finder is meaningless to the other: the
-    /// same eye position maps to a different number. Switching the experiment
-    /// on or off therefore costs one calibration rather than silently mixing.
-    static func clearIfFinderChanged() {
+    /// A model fitted by one pipeline is meaningless to another: the same pupil
+    /// position maps to a different number. Switching the pupil finder or the
+    /// gaze mapping therefore costs one calibration rather than silently mixing.
+    /// A stored model with no signature was fitted by the v0.31 pipeline.
+    static func clearIfPipelineChanged() {
         guard exists else { return }
-        let stored = UserDefaults.standard.string(forKey: keyFinder) ?? "centroid"
-        guard stored != GazeTracker.pupilFinderName else { return }
+        let stored = UserDefaults.standard.string(forKey: keyPipeline) ?? "centroid+v031"
+        guard stored != GazeTracker.pipelineName else { return }
         clear()
     }
 }
@@ -836,7 +852,11 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             let meanPupil = prior.isEmpty ? nil : CGPoint(
                 x: prior.map { $0[1] }.reduce(0, +) / Double(prior.count),
                 y: prior.map { $0[2] }.reduce(0, +) / Double(prior.count))
-            let plausible = self.isPlausible(target: point, pupil: meanPupil)
+            // v0.31 refuses a ring sample whose eyes were pointed at a
+            // neighbouring ring; the new-base-v2 mapping accepts every
+            // confirmed ring, which is what it was calibrated with.
+            let plausible = Self.gazeBase == .v031
+                ? self.isPlausible(target: point, pupil: meanPupil) : true
             self.burstRecord = plausible
 
             if plausible {
@@ -855,21 +875,23 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                         let mx = slice.map { $0.features[1] }.reduce(0, +) / Double(slice.count)
                         let my = slice.map { $0.features[2] }.reduce(0, +) / Double(slice.count)
                         self.centerAnchor = (mx, my)
-                        // Start the supervised mapping at the measured centre so
-                        // the dot is not offset by a guess.
-                        if self.supervised == nil {
-                            self.supervised = GazeExtent(centerX: mx, centerY: my,
-                                                         minX: mx - 0.20, maxX: mx + 0.20,
-                                                         minY: my - 0.16, maxY: my + 0.16)
+                        // v0.31 starts the supervised mapping at the measured
+                        // centre; new-base-v2 keeps the plain extent estimate.
+                        if Self.gazeBase == .v031 {
+                            if self.supervised == nil {
+                                self.supervised = GazeExtent(centerX: mx, centerY: my,
+                                                             minX: mx - 0.20, maxX: mx + 0.20,
+                                                             minY: my - 0.16, maxY: my + 0.16)
+                            }
+                            self.liveExtent = self.supervised
                         }
-                        self.liveExtent = self.supervised
                         let anchor = CGPoint(x: mx, y: my)
                         DispatchQueue.main.async { self.onCenterAnchor?(anchor) }
                     }
                 }
                 // Every confirmed ring teaches the mapping where that pupil
                 // position points on screen, so the next ring is reachable.
-                if plausible, let pupil = meanPupil {
+                if Self.gazeBase == .v031, plausible, let pupil = meanPupil {
                     self.learnSupervised(target: point, pupil: pupil)
                 }
                 completion(total, plausible)
@@ -1012,10 +1034,20 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             guard let fit = GazeModel.fit(samples, extent: ext) else {
                 return (samples.count, 1, false)
             }
-            // Calibration truth: learn the residual shape from the targets so
-            // the corners the user actually looked at are the corners they get.
-            let correction = GazeCorrection.fit(samples: samples, model: fit.model)
-            let rms = GazeCorrection.rms(samples: samples, model: fit.model, correction: correction)
+            // Calibration truth: v0.31 learns the residual shape from the
+            // targets so the corners the user actually looked at are the corners
+            // they get. new-base-v2 applies the ridge model directly and reports
+            // its own RMS, which is the number it was approved on.
+            let correction: GazeCorrection
+            let rms: Double
+            if Self.gazeBase == .v031 {
+                correction = GazeCorrection.fit(samples: samples, model: fit.model)
+                rms = GazeCorrection.rms(samples: samples, model: fit.model,
+                                         correction: correction)
+            } else {
+                correction = .identity
+                rms = fit.rms
+            }
             model = fit.model
             self.correction = correction
             let ok = rms <= 0.16
@@ -1108,16 +1140,20 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
         updateSaturation()
 
-        // Pure new-base-v3 gaze mapping. While calibrating, the mapping is the
-        // one supervised by the rings already confirmed, so every ring is
-        // reachable; afterwards it is the fitted model plus the calibration
-        // truth correction.
+        // new-base-v2 mapping: the fitted model is the dot. v0.31 adds the
+        // calibration-truth correction and the explicit recenter nudge on top.
         let provisional = !fitted
         var raw: CGPoint
         if collecting {
             raw = Self.rough(features, extent: supervised ?? liveExtent ?? .default)
         } else if let model, let predicted = model.point(features) {
-            raw = correction.apply(predicted)
+            if Self.gazeBase == .v031 {
+                raw = correction.apply(predicted)
+            } else {
+                raw = predicted
+            }
+            // The explicit recenter is a user action, not part of the mapping,
+            // so it stays in both bases. It only ever moves on request.
             raw = CGPoint(x: raw.x + manualOffset.x, y: raw.y + manualOffset.y)
         } else {
             raw = Self.rough(features, extent: liveExtent ?? .default)
@@ -1633,6 +1669,21 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
     static var pupilFinderName: String {
         pupilFinder == .iris ? "iris" : "centroid"
+    }
+
+    /// The live mapping. `JUNE_GAZE_BASE=v031` returns to the v0.31 layers for
+    /// comparison; everything else gets the new-base-v2 accuracy math.
+    static let gazeBase: GazeBase =
+        ProcessInfo.processInfo.environment["JUNE_GAZE_BASE"] == "v031" ? .v031 : .v2
+
+    static var gazeBaseName: String {
+        gazeBase == .v2 ? "v2" : "v031"
+    }
+
+    /// Everything that changes the meaning of a stored model: the pupil finder
+    /// and the mapping. A model is only valid for the exact pair that fitted it.
+    static var pipelineName: String {
+        "\(pupilFinderName)+\(gazeBaseName)"
     }
 
     private struct IrisFit {
