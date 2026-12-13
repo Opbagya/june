@@ -66,12 +66,18 @@ final class SpeechEngine {
             }
     }
 
+    static let defaultLocaleIdentifier = "en-IN"
+
     private(set) var currentLocale: Locale = {
         if let raw = ProcessInfo.processInfo.environment["JUNE_LOCALE"] {
             return Locale(identifier: raw)
         }
         if let saved = UserDefaults.standard.string(forKey: SpeechEngine.localeUserDefaultsKey) {
             return Locale(identifier: saved)
+        }
+        let indian = Locale(identifier: SpeechEngine.defaultLocaleIdentifier)
+        if SFSpeechRecognizer.supportedLocales().contains(indian) || SFSpeechRecognizer(locale: indian) != nil {
+            return indian
         }
         let current = Locale.current
         if current.language.languageCode?.identifier == "en" {

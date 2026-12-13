@@ -528,13 +528,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(previewItem)
 
         let langMenu = NSMenu()
-        let currentId = session.speech.currentLocale.identifier
+        let currentId = session.speech.currentLocale.identifier.replacingOccurrences(of: "_", with: "-")
         for locale in SpeechEngine.supportedLocales() {
             let title = Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
             let item = NSMenuItem(title: title, action: #selector(selectSpeechLocale(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = locale
-            item.state = (locale.identifier == currentId) ? .on : .off
+            let itemId = locale.identifier.replacingOccurrences(of: "_", with: "-")
+            item.state = (itemId == currentId) ? .on : .off
             langMenu.addItem(item)
         }
         let langItem = NSMenuItem(title: "Speech Language", action: nil, keyEquivalent: "")
