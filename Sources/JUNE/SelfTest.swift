@@ -512,6 +512,77 @@ enum SelfTest {
             check("patch puts the pupil right of centre", col >= 3 && col <= 5)
             check("patch puts the pupil near the top", row <= 1)
         }
+
+        // The iris-edge experiment. A lash is a second dark band above a
+        // complete pupil edge: the darkness centroid is pulled toward it, the
+        // edge fit is not, because its opposite-pair midpoints do not move.
+        let eyeBox = [CGPoint(x: 60, y: 5), CGPoint(x: 140, y: 5),
+                      CGPoint(x: 140, y: 55), CGPoint(x: 60, y: 55)]
+        let trueX = 0.5
+        let trueY = (32.0 - 5.0) / 50.0
+        func error(_ x: Double, _ y: Double) -> Double {
+            hypot((x - trueX) * 80, (y - trueY) * 50)
+        }
+        if let clean = syntheticEye(centre: CGPoint(x: 100, y: 32), radius: 12,
+                                    lash: false),
+           let centroid = GazeTracker.pupilCentre(points: eyeBox, pixel: clean),
+           let fitted = GazeTracker.irisCentre(points: eyeBox, pixel: clean) {
+            let cErr = error(centroid.x, centroid.y)
+            let iErr = error(fitted.x, fitted.y)
+            print(String(format: "  clean: centroid %.1f px, iris %.1f px, edges %d",
+                         cErr, iErr, fitted.edges))
+            check("iris edge fit runs on a clean eye", fitted.edges >= 6)
+            check("iris edge finds the clean pupil", iErr < 1.5)
+            check("iris edge is not worse than the centroid when clean",
+                  iErr <= cErr + 0.75)
+        } else {
+            fail("iris edge fit on a clean eye")
+        }
+
+        if let lashy = syntheticEye(centre: CGPoint(x: 100, y: 32), radius: 12,
+                                    lash: true),
+           let centroid = GazeTracker.pupilCentre(points: eyeBox, pixel: lashy),
+           let fitted = GazeTracker.irisCentre(points: eyeBox, pixel: lashy) {
+            let cErr = error(centroid.x, centroid.y)
+            let iErr = error(fitted.x, fitted.y)
+            print(String(format: "  lash: centroid %.1f px, iris edge %.1f px", cErr, iErr))
+            check("a lash line pulls the darkness centroid", cErr > 1.0)
+            check("the iris edge ignores the lash", iErr < cErr)
+        } else {
+            fail("iris edge fit with a lash")
+        }
+    }
+
+    /// A 200×100 BGRA frame with a bright sclera and a dark pupil disc, drawn in
+    /// Vision coordinates (y up). `lash` adds a dark band across the top of the
+    /// eye box, like a lash line inside the landmark.
+    private static func syntheticEye(centre: CGPoint, radius: Double,
+                                     lash: Bool) -> CVPixelBuffer? {
+        var pixel: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, 200, 100, kCVPixelFormatType_32BGRA,
+                                  nil, &pixel) == kCVReturnSuccess,
+              let pixel else { return nil }
+        CVPixelBufferLockBaseAddress(pixel, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixel, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
+        let stride = CVPixelBufferGetBytesPerRow(pixel)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<100 {
+            let row = 99 - y
+            for x in 0..<200 {
+                var v: UInt8 = 225
+                let dx = Double(x) - Double(centre.x)
+                let dy = Double(y) - Double(centre.y)
+                if dx * dx + dy * dy <= radius * radius { v = 18 }
+                if lash, y >= 49, y <= 51 { v = 30 }
+                let o = row * stride + x * 4
+                bytes[o] = v
+                bytes[o + 1] = v
+                bytes[o + 2] = v
+                bytes[o + 3] = 255
+            }
+        }
+        return pixel
     }
 
     private static func values() {

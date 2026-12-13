@@ -452,6 +452,7 @@ enum GazeModelStore {
     private static let keyN = "june.gaze.frames"
     private static let keyError = "june.gaze.error"
     private static let keyCorrection = "june.gaze.correction"
+    private static let keyFinder = "june.gaze.finder"
 
     static var exists: Bool {
         guard UserDefaults.standard.integer(forKey: keySchema) == GazeModel.schema else {
@@ -496,6 +497,7 @@ enum GazeModelStore {
         }
         UserDefaults.standard.set(frames, forKey: keyN)
         UserDefaults.standard.set(error, forKey: keyError)
+        UserDefaults.standard.set(GazeTracker.pupilFinderName, forKey: keyFinder)
     }
 
     static func loadCorrection() -> GazeCorrection {
@@ -508,7 +510,7 @@ enum GazeModelStore {
 
     static func clear() {
         for key in [keySchema, keyX, keyY, keyExtent, keyN, keyError, keyCorrection,
-                    "june.gaze.posture", "june.gaze.biasX", "june.gaze.biasY"] {
+                    keyFinder, "june.gaze.posture", "june.gaze.biasX", "june.gaze.biasY"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -518,6 +520,16 @@ enum GazeModelStore {
     static func clearIfStale() {
         let schema = UserDefaults.standard.integer(forKey: keySchema)
         guard schema != 0, schema != GazeModel.schema else { return }
+        clear()
+    }
+
+    /// A model fitted from one pupil finder is meaningless to the other: the
+    /// same eye position maps to a different number. Switching the experiment
+    /// on or off therefore costs one calibration rather than silently mixing.
+    static func clearIfFinderChanged() {
+        guard exists else { return }
+        let stored = UserDefaults.standard.string(forKey: keyFinder) ?? "centroid"
+        guard stored != GazeTracker.pupilFinderName else { return }
         clear()
     }
 }
@@ -549,10 +561,19 @@ struct GazeDebugFrame {
     /// the model still reads the 6×4 summary, never this image.
     let leftCropImage: CGImage?
     let rightCropImage: CGImage?
+    /// The iris edge the pupil finder fitted, when the edge finder ran.
+    let leftIris: IrisRing?
+    let rightIris: IrisRing?
     let yaw: Double
     let pitch: Double
     let roll: Double
     let openness: Double
+}
+
+/// Radii of the fitted iris edge, in pixels, for the preview ring.
+struct IrisRing {
+    let rx: Double
+    let ry: Double
 }
 
 // MARK: - Tracker
@@ -1183,7 +1204,39 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                           stride: CVPixelBufferGetBytesPerRow(pixel),
                           width: CVPixelBufferGetWidth(pixel),
                           height: CVPixelBufferGetHeight(pixel))
-        return pupil(in: points, frame: frame)
+        guard let found = pupil(in: points, frame: frame) else { return nil }
+        return (x: found.x, y: found.y, open: found.open)
+    }
+
+    /// Test hook: the edge fit, forced on regardless of `JUNE_PUPIL`. Returns
+    /// the centre in eye-box coordinates and how many opposite-edge pairs
+    /// agreed, so a test can prove the fit actually ran.
+    static func irisCentre(points: [CGPoint],
+                           pixel: CVPixelBuffer) -> (x: Double, y: Double, edges: Int)? {
+        var minX = Double.infinity, maxX = -Double.infinity
+        var minY = Double.infinity, maxY = -Double.infinity
+        for p in points {
+            minX = min(minX, Double(p.x)); maxX = max(maxX, Double(p.x))
+            minY = min(minY, Double(p.y)); maxY = max(maxY, Double(p.y))
+        }
+        let bw = maxX - minX
+        let bh = maxY - minY
+        guard bw >= 6, bh >= 3 else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixel, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixel, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
+        let frame = Frame(bytes: base.assumingMemoryBound(to: UInt8.self),
+                          stride: CVPixelBufferGetBytesPerRow(pixel),
+                          width: CVPixelBufferGetWidth(pixel),
+                          height: CVPixelBufferGetHeight(pixel))
+
+        guard let seed = pupil(in: points, frame: frame) else { return nil }
+        guard let fit = irisFit(minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+                                frame: frame,
+                                seed: (minX + seed.x * bw, minY + seed.y * bh))
+        else { return nil }
+        return (x: (fit.x - minX) / bw, y: (fit.y - minY) / bh, edges: fit.edges)
     }
 
     private struct Frame {
@@ -1224,6 +1277,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let rightCrop: CGRect?
         let leftPatch: [Double]
         let rightPatch: [Double]
+        let leftIris: IrisRing?
+        let rightIris: IrisRing?
         let openness: Double
     }
 
@@ -1304,6 +1359,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             rightCrop: patchRect(rightPoints),
             leftPatch: leftPatch,
             rightPatch: rightPatch,
+            leftIris: left.ring,
+            rightIris: right.ring,
             openness: openness
         )
     }
@@ -1340,6 +1397,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             rightPatch: extracted?.rightPatch,
             leftCropImage: eyeImage(leftCrop, from: cgImage, size: size),
             rightCropImage: eyeImage(rightCrop, from: cgImage, size: size),
+            leftIris: extracted?.leftIris,
+            rightIris: extracted?.rightIris,
             yaw: face?.yaw?.doubleValue ?? 0,
             pitch: face?.pitch?.doubleValue ?? 0,
             roll: face?.roll?.doubleValue ?? 0,
@@ -1456,7 +1515,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
     private static func landmarkCentre(_ region: VNFaceLandmarkRegion2D?,
                                        imageSize: CGSize,
-                                       box: CGRect) -> (x: Double, y: Double, open: Double)? {
+                                       box: CGRect) -> (x: Double, y: Double, open: Double, ring: IrisRing?)? {
         guard let region, region.pointCount > 0 else { return nil }
         let points = region.pointsInImage(imageSize: imageSize)
         guard !points.isEmpty else { return nil }
@@ -1471,7 +1530,8 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let cy = sy / Double(points.count)
         return (x: (cx - box.minX) / box.width,
                 y: (cy - box.minY) / box.height,
-                open: box.height / box.width)
+                open: box.height / box.width,
+                ring: nil)
     }
 
     /// Centre of the dark blob inside one eye, normalised to that eye's box.
@@ -1479,7 +1539,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     /// face-relative coordinates that move with the head), so the iris is found
     /// in the pixels instead.
     private static func pupil(in raw: [CGPoint],
-                              frame: Frame) -> (x: Double, y: Double, open: Double)? {
+                              frame: Frame) -> (x: Double, y: Double, open: Double, ring: IrisRing?)? {
         var minX = Double.infinity, maxX = -Double.infinity
         var minY = Double.infinity, maxY = -Double.infinity
         for p in raw {
@@ -1543,8 +1603,155 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
         guard sw > 0 else { return nil }
 
-        return (x: (sx / sw - minX) / bw,
-                y: (sy / sw - minY) / bh,
-                open: openness)
+        var cxPix = sx / sw
+        var cyPix = sy / sw
+        var ring: IrisRing?
+
+        // Experiment (`JUNE_PUPIL=iris`): refine the dark-blob centroid onto the
+        // iris edge. The centroid is still the starting guess and the fallback.
+        if pupilFinder == .iris,
+           let fit = irisFit(minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+                             frame: frame, seed: (cxPix, cyPix)),
+           fit.edges >= 4 {
+            cxPix = fit.x
+            cyPix = fit.y
+            ring = fit.ring
+        }
+
+        return (x: (cxPix - minX) / bw,
+                y: (cyPix - minY) / bh,
+                open: openness,
+                ring: ring)
+    }
+
+    enum PupilFinder { case centroid, iris }
+
+    /// Which pupil centre finder is in use. The approved base is `.centroid`;
+    /// `JUNE_PUPIL=iris` turns on the edge fit for comparison.
+    static let pupilFinder: PupilFinder =
+        ProcessInfo.processInfo.environment["JUNE_PUPIL"] == "iris" ? .iris : .centroid
+
+    static var pupilFinderName: String {
+        pupilFinder == .iris ? "iris" : "centroid"
+    }
+
+    private struct IrisFit {
+        let x: Double
+        let y: Double
+        let ring: IrisRing?
+        let edges: Int
+    }
+
+    /// Edge-based pupil centre, in pixel coordinates (Vision y-up).
+    ///
+    /// The dark-blob centroid is pulled by anything else dark — lashes, a lid
+    /// crease, the brow — and by a half-closed lid, because those change the
+    /// amount of dark mass, not where the pupil is. The pupil's *edge* is a
+    /// circle/ellipse, and for any ellipse the midpoint of a chord through its
+    /// centre is the centre. So: cast a pair of opposite rays, find the
+    /// dark-to-light edge on each, and take the midpoint; repeat that for 12
+    /// pairs, take the median of the midpoints, and iterate three times from
+    /// the centroid seed. A bad pair (lash, brow, lid) cannot move a median of
+    /// twelve much, and it does not need the whole circle to be visible.
+    private static func irisFit(minX: Double, maxX: Double, minY: Double, maxY: Double,
+                                frame: Frame, seed: (Double, Double)) -> IrisFit? {
+        let bw = maxX - minX
+        let bh = maxY - minY
+        guard bw >= 8, bh >= 5 else { return nil }
+        let maxRadius = min(0.55 * min(bw, bh), 64)
+        guard maxRadius >= 5 else { return nil }
+
+        let limitX = (minX + bw * 0.04, maxX - bw * 0.04)
+        let limitY = (minY + bh * 0.04, maxY - bh * 0.04)
+
+        var cx = seed.0
+        var cy = seed.1
+        var pairs = 0
+
+        for pass in 0..<3 {
+            let reach = maxRadius * (pass == 0 ? 1.0 : 0.85)
+            var midX: [Double] = []
+            var midY: [Double] = []
+            for i in 0..<12 {
+                let a = Double(i) * Double.pi / 12
+                guard let p = irisEdge(frame: frame, centre: (cx, cy), angle: a, reach: reach),
+                      let q = irisEdge(frame: frame, centre: (cx, cy), angle: a + Double.pi, reach: reach)
+                else { continue }
+                let mx = (p.0 + q.0) / 2
+                let my = (p.1 + q.1) / 2
+                // A midpoint outside the eye is not a chord of this pupil.
+                if mx > limitX.0, mx < limitX.1, my > limitY.0, my < limitY.1 {
+                    midX.append(mx)
+                    midY.append(my)
+                }
+            }
+            guard midX.count >= 4 else { return nil }
+            pairs = midX.count
+            let nx = median(midX)
+            let ny = median(midY)
+            // One pass may not teleport the centre onto a lash.
+            let step = maxRadius * 0.35
+            cx += max(-step, min(step, nx - cx))
+            cy += max(-step, min(step, ny - cy))
+        }
+
+        // Radii from the four cardinal rays, for the preview ring only.
+        var rx = 0.0
+        var ry = 0.0
+        if let e = irisEdge(frame: frame, centre: (cx, cy), angle: 0, reach: maxRadius),
+           let w = irisEdge(frame: frame, centre: (cx, cy), angle: Double.pi, reach: maxRadius) {
+            rx = (hypot(e.0 - cx, e.1 - cy) + hypot(w.0 - cx, w.1 - cy)) / 2
+        }
+        if let n = irisEdge(frame: frame, centre: (cx, cy), angle: Double.pi / 2, reach: maxRadius),
+           let s = irisEdge(frame: frame, centre: (cx, cy), angle: -Double.pi / 2, reach: maxRadius) {
+            ry = (hypot(n.0 - cx, n.1 - cy) + hypot(s.0 - cx, s.1 - cy)) / 2
+        }
+        let ring = (rx >= 3 && ry >= 3) ? IrisRing(rx: rx, ry: ry) : nil
+
+        return IrisFit(x: cx, y: cy, ring: ring, edges: pairs)
+    }
+
+    /// The strongest dark-to-light edge along a ray, with subpixel refinement.
+    private static func irisEdge(frame: Frame, centre: (Double, Double),
+                                 angle: Double, reach: Double)
+        -> (Double, Double)? {
+        let dx = cos(angle)
+        let dy = sin(angle)
+        let step = 0.75
+        let start = max(2.0, reach * 0.18)
+        guard reach > start + step * 2 else { return nil }
+
+        var samples: [(Double, Double)] = []
+        var previous = frame.luma(x: centre.0 + dx * start, yUp: centre.1 + dy * start)
+        var r = start + step
+        while r <= reach {
+            let value = frame.luma(x: centre.0 + dx * r, yUp: centre.1 + dy * r)
+            samples.append((r, value - previous))     // dark inside, lighter outside
+            previous = value
+            r += step
+        }
+        guard samples.count >= 3 else { return nil }
+
+        var best = 1
+        for i in 1..<(samples.count - 1) where samples[i].1 > samples[best].1 {
+            best = i
+        }
+        guard samples[best].1 >= 0.045 else { return nil }
+
+        // Parabolic peak: the edge is between samples, and the pupil moves by
+        // fractions of a pixel per frame.
+        let d0 = samples[best - 1].1
+        let d1 = samples[best].1
+        let d2 = samples[best + 1].1
+        let denominator = d0 - 2 * d1 + d2
+        let offset = abs(denominator) > 1e-6 ? 0.5 * (d0 - d2) / denominator : 0
+        let distance = samples[best].0 + max(-0.5, min(0.5, offset)) * step
+        return (centre.0 + dx * distance, centre.1 + dy * distance)
+    }
+
+    private static func median(_ values: [Double]) -> Double {
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        return sorted.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
     }
 }

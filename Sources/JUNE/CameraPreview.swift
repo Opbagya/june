@@ -350,6 +350,19 @@ final class CameraPreviewView: NSView {
                 PreviewRay.strokeRay(from: map(pupil), gaze: gaze)
             }
         }
+
+        // The iris edge the finder fitted, when the experiment is on.
+        for (pupil, ring) in [(frame.leftPupil, frame.leftIris),
+                              (frame.rightPupil, frame.rightIris)] {
+            guard let pupil, let ring else { continue }
+            let oval = NSBezierPath(ovalIn: mapRect(
+                CGRect(x: pupil.x - ring.rx, y: pupil.y - ring.ry,
+                       width: ring.rx * 2, height: ring.ry * 2)))
+            oval.lineWidth = 1
+            oval.setLineDash([3, 2], count: 2, phase: 0)
+            NSColor.white.withAlphaComponent(0.55).setStroke()
+            oval.stroke()
+        }
     }
 
     /// Two magnified eye crops under the camera image. The 6×4 cells in the

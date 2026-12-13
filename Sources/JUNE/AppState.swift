@@ -29,6 +29,7 @@ final class AppState: ObservableObject {
         // Calibration from an older schema was fitted with a different mapping;
         // drop it so the next run starts from a clean, trusted calibration.
         GazeModelStore.clearIfStale()
+        GazeModelStore.clearIfFinderChanged()
         calibrated = GazeModelStore.exists
         calibrationPoints = GazeModelStore.frameCount
         calibrationError = GazeModelStore.error
