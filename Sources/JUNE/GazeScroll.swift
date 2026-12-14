@@ -11,6 +11,7 @@ final class GazeEdgeScroller {
 
     private static let enabledKey = "june.gaze.edgeScroll"
     static let dwellSeconds: TimeInterval = 1.5
+    static let dropoutGraceSeconds: TimeInterval = 0.45
     static let verticalSpeedPerSec: Double = 220.0
     static let horizontalSpeedPerSec: Double = 180.0
     /// Default normalized browser bounds (below menu bar, above Dock).
@@ -25,7 +26,11 @@ final class GazeEdgeScroller {
 
     private var currentEdge: Edge?
     private var enteredAt: TimeInterval = 0
+    private var lastSeenAt: TimeInterval = 0
     private var scrollingEdge: Edge?
+    private var cachedWindowFrame: CGRect?
+    private var cachedBounds: CGRect = defaultBounds
+    private var lastWindowProbe: TimeInterval = 0
 
     private let queue = DispatchQueue(label: "june.gaze.scroll", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
@@ -36,10 +41,11 @@ final class GazeEdgeScroller {
     }
 
     /// Pure edge classifier in top-left normalized `[0..1, 0..1]` gaze space,
-    /// anchored to the browser window bounds (bottom of browser above Dock,
-    /// top near the address bar, left and right edges).
+    /// anchored to the browser window bounds (bottom of browser, the Dock
+    /// strip below it, top near the address bar, left and right edges).
     static func edge(for p: CGPoint, bounds: CGRect = defaultBounds, current: Edge? = nil) -> Edge? {
-        let downY: CGFloat = bounds.maxY - (current == .down ? 0.17 : 0.14)
+        let dockY: CGFloat = (current == .down) ? 0.86 : 0.88
+        let downY: CGFloat = min(bounds.maxY - (current == .down ? 0.17 : 0.14), dockY)
         let upY: CGFloat   = bounds.minY + (current == .up ? 0.17 : 0.14)
         let leftX: CGFloat = bounds.minX + (current == .left ? 0.095 : 0.07)
         let rightX: CGFloat = bounds.maxX - (current == .right ? 0.095 : 0.07)
@@ -52,14 +58,24 @@ final class GazeEdgeScroller {
         return nil
     }
 
-    /// Normalized `[0..1, 0..1]` top-left frame of the frontmost window, clamped
-    /// to the visible screen area above the Dock.
-    private static func activeWindowBounds() -> CGRect {
-        guard let win = AX.frontWindowFrame(),
+    func invalidateWindowCache() {
+        lastWindowProbe = 0
+    }
+
+    /// Normalized `[0..1, 0..1]` top-left frame of the frontmost window, cached
+    /// for 0.35s so the main runloop never stalls on 30 Hz synchronous AX IPC.
+    private func activeWindowBounds(at now: TimeInterval) -> CGRect {
+        if now - lastWindowProbe < 0.35 {
+            return cachedBounds
+        }
+        lastWindowProbe = now
+        cachedWindowFrame = AX.frontWindowFrame()
+        guard let win = cachedWindowFrame,
               let screen = NSScreen.main ?? NSScreen.screens.first,
               let primary = NSScreen.screens.first,
               screen.frame.width > 0, screen.frame.height > 0 else {
-            return defaultBounds
+            cachedBounds = Self.defaultBounds
+            return cachedBounds
         }
         let screenTop = primary.frame.height - screen.frame.maxY
         let nx = (win.minX - screen.frame.minX) / screen.frame.width
@@ -68,8 +84,8 @@ final class GazeEdgeScroller {
         let nh = win.height / screen.frame.height
         let raw = CGRect(x: nx, y: ny, width: nw, height: nh)
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard raw.width >= 0.25, raw.height >= 0.25 else { return defaultBounds }
-        return raw
+        cachedBounds = (raw.width >= 0.25 && raw.height >= 0.25) ? raw : Self.defaultBounds
+        return cachedBounds
     }
 
     /// Pure decision step so `--self-test` can verify dwell timing and instant stop.
@@ -78,8 +94,25 @@ final class GazeEdgeScroller {
                   active: Bool,
                   bounds: CGRect = defaultBounds,
                   at t: TimeInterval) -> Edge? {
-        guard enabled, active, found, let point,
-              let edge = Self.edge(for: point, bounds: bounds, current: currentEdge) else {
+        guard enabled, active else {
+            currentEdge = nil
+            enteredAt = 0
+            lastSeenAt = 0
+            return nil
+        }
+        // Brief blinks or low-lid frames when looking down at the Dock must not
+        // reset the 1.5s dwell or interrupt active scrolling.
+        guard found, let point else {
+            if let currentEdge, t - lastSeenAt <= Self.dropoutGraceSeconds {
+                return (t - enteredAt >= Self.dwellSeconds) ? currentEdge : nil
+            }
+            currentEdge = nil
+            enteredAt = 0
+            lastSeenAt = 0
+            return nil
+        }
+        lastSeenAt = t
+        guard let edge = Self.edge(for: point, bounds: bounds, current: currentEdge) else {
             currentEdge = nil
             enteredAt = 0
             return nil
@@ -93,14 +126,15 @@ final class GazeEdgeScroller {
     }
 
     func feed(point: CGPoint?, found: Bool, active: Bool, at t: TimeInterval = Date().timeIntervalSinceReferenceDate) {
-        let bounds = Self.activeWindowBounds()
+        let bounds = activeWindowBounds(at: t)
         let target = evaluate(point: point, found: found, active: active, bounds: bounds, at: t)
-        if target == scrollingEdge { return }
-        scrollingEdge = target
         if let target {
-            ensureCursorInFrontWindow()
+            ensureCursorInFrontWindow(win: cachedWindowFrame)
+            if target == scrollingEdge { return }
+            scrollingEdge = target
             startTimer(for: target)
-        } else {
+        } else if scrollingEdge != nil {
+            scrollingEdge = nil
             stopTimer()
         }
     }
@@ -109,8 +143,8 @@ final class GazeEdgeScroller {
     /// under the mouse pointer. If the cursor is sitting up at the menu bar or
     /// over the Dock, move it inside the frontmost window so scrolling lands
     /// inside the active browser/app.
-    private func ensureCursorInFrontWindow() {
-        guard let win = AX.frontWindowFrame(),
+    private func ensureCursorInFrontWindow(win: CGRect?) {
+        guard let win = win ?? AX.frontWindowFrame(),
               let primary = NSScreen.screens.first else { return }
         let mouseAppKit = NSEvent.mouseLocation
         let mouseCG = CGPoint(x: mouseAppKit.x, y: primary.frame.height - mouseAppKit.y)
@@ -122,7 +156,9 @@ final class GazeEdgeScroller {
     func reset() {
         currentEdge = nil
         enteredAt = 0
+        lastSeenAt = 0
         scrollingEdge = nil
+        lastWindowProbe = 0
         stopTimer()
     }
 

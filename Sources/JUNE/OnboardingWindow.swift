@@ -10,7 +10,7 @@ final class OnboardingWindowController: NSWindowController {
         let root = OnboardingView(state: state, onStart: onStart, onStop: onStop, onCalibrate: onCalibrate)
         let hosting = NSHostingController(rootView: root)
 
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 704),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 744),
                               styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                               backing: .buffered,
                               defer: false)
@@ -21,8 +21,8 @@ final class OnboardingWindowController: NSWindowController {
         window.backgroundColor = NSColor(srgbRed: 0.965, green: 0.957, blue: 0.937, alpha: 1)
         window.appearance = NSAppearance(named: .aqua)
         window.contentViewController = hosting
-        window.setContentSize(NSSize(width: 760, height: 704))
-        window.minSize = NSSize(width: 760, height: 704)
+        window.setContentSize(NSSize(width: 760, height: 744))
+        window.minSize = NSSize(width: 760, height: 744)
         window.isReleasedWhenClosed = false
         // A menu-bar-only app normally hides its windows the moment it loses
         // focus — which meant the setup window vanished behind every system

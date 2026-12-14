@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import CoreVideo
 import CoreGraphics
@@ -216,6 +217,35 @@ enum SelfTest {
             if case .switchTab(true) = $0 { return true }
             return false
         }
+        expectIntent("left. Click") { if case .clickAtGaze = $0 { return true }; return false }
+        expectIntent("right, click") { if case .rightClickAtGaze = $0 { return true }; return false }
+        expectIntent("do a left click") { if case .clickAtGaze = $0 { return true }; return false }
+        expectIntent("do a right click") { if case .rightClickAtGaze = $0 { return true }; return false }
+        expectIntent("left mouse click") { if case .clickAtGaze = $0 { return true }; return false }
+        expectIntent("right mouse click") { if case .rightClickAtGaze = $0 { return true }; return false }
+        expectIntent("right click this") { if case .rightClickAtGaze = $0 { return true }; return false }
+        expectIntent("left click this") { if case .clickAtGaze = $0 { return true }; return false }
+        expectIntent("bring Brave Browser") {
+            if case .openApp("brave browser") = $0 { return true }
+            return false
+        }
+        expectIntent("focus Brave Browser") {
+            if case .openApp("brave browser") = $0 { return true }
+            return false
+        }
+        expectIntent("recalibrate") { if case .recalibrate = $0 { return true }; return false }
+        expectIntent("recalibrate my eyes") { if case .recalibrate = $0 { return true }; return false }
+        expectIntent("recalibrate with my current position") { if case .recalibrate = $0 { return true }; return false }
+        expectIntent("calibrate gaze") { if case .recalibrate = $0 { return true }; return false }
+        check("bare left waits for click", Grammar.isLikelyIncomplete("left"))
+        check("bare right waits for click", Grammar.isLikelyIncomplete("right"))
+        check("standalone click acts immediately", !Grammar.isLikelyIncomplete("click"))
+        expectIntent("click on it") { if case .clickAtGaze = $0 { return true }; return false }
+        expectIntent("click once") { if case .clickAtGaze = $0 { return true }; return false }
+        check("pending left click side", Grammar.pendingClickSide(for: "left") == false)
+        check("pending right click side", Grammar.pendingClickSide(for: "right") == true)
+        check("conversation right over there ignored",
+              Grammar.parse("right over there") == nil && !Grammar.isVerbFirst("right over there"))
 
         check("trailing echo word is stripped",
               SpeechEngine.sanitized("open Brave Browser brow") == "open Brave Browser")
@@ -359,6 +389,27 @@ enum SelfTest {
             fail("angular eye fit")
         }
 
+        // Eyelid openness often covaries with vertical gaze during calibration;
+        // the ridge fit must still follow pupil y so relaxed eyes can reach the bottom.
+        var lidSamples: [GazeSample] = []
+        for t in targets {
+            let (mx, my) = rawForTarget(t.point)
+            for _ in 0..<6 {
+                var f = feature(mx, my)
+                f[6] = 0.26 - 0.08 * (Double(t.point.y) - 0.5)
+                lidSamples.append(GazeSample(features: f, x: Double(t.point.x), y: Double(t.point.y)))
+            }
+        }
+        if let lidFit = GazeModel.fit(lidSamples, extent: extent) {
+            var southOpen = feature(0.50, 0.64)
+            southOpen[6] = 0.28
+            let predicted = lidFit.model.point(southOpen)
+            check("eyelid openness weight stays bounded", abs(lidFit.model.wy[6]) < 0.6)
+            check("relaxed eyes still reach the bottom edge", (predicted?.y ?? 0) > 0.80)
+        } else {
+            fail("eyelid variance fit")
+        }
+
         gazePixels()
 
         // The uncalibrated dot. Direction is the whole point: without this,
@@ -449,6 +500,93 @@ enum SelfTest {
 
         let far = PreviewRay.rayEnd(from: origin, gaze: CGPoint(x: 1.4, y: 0.5))
         check("the ray stays on the face", hypot(far.x - origin.x, far.y - origin.y) <= 38.01)
+
+        calibrationPreviewMinimize()
+    }
+
+    private static func calibrationPreviewMinimize() {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8,
+                                  bytesPerRow: 4, space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let img = ctx.makeImage(),
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 800, pixelsHigh: 600,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0),
+              let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
+            fail("calibration preview graphics setup")
+            return
+        }
+
+        let canvas = CalibrationCanvas(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        canvas.showDebugPreview = true
+        canvas.debugFrame = GazeDebugFrame(
+            image: img, size: CGSize(width: 204, height: 114),
+            faceBox: nil, faceContour: [], nose: [], noseCrest: [],
+            leftEye: [], rightEye: [], leftCrop: nil, rightCrop: nil,
+            leftPupil: nil, rightPupil: nil, leftPatch: nil, rightPatch: nil,
+            leftCropImage: nil, rightCropImage: nil,
+            yaw: 0, pitch: 0, roll: 0, openness: 0.25
+        )
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsCtx
+        canvas.draw(canvas.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+
+        // Default card size is PreviewResize.defaultSize (320x214), cardX=22, cardY=600-214-44=342;
+        // minRect center at card.maxX - 20, card.minY + 14.
+        check("calibration preview default uses compact size",
+              canvas.previewCardRect.size == PreviewResize.defaultSize)
+        check("calibration preview minimize button hits",
+              canvas.minimizeButtonHitTest(NSPoint(x: canvas.previewCardRect.maxX - 20,
+                                                   y: canvas.previewCardRect.minY + 14)))
+        check("calibration preview minimize ignores outside",
+              !canvas.minimizeButtonHitTest(NSPoint(x: 200, y: 150)))
+
+        canvas.showDebugPreview = false
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsCtx
+        canvas.draw(canvas.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        check("calibration preview hidden clears hit target",
+              !canvas.minimizeButtonHitTest(NSPoint(x: 322, y: 356)))
+
+        check("10 gaze pointer styles exist", GazePointerStyle.allCases.count == 10)
+        let saved = UserDefaults.standard.string(forKey: GazePointerStyle.defaultsKey)
+        GazePointerStyle.stored = .champagneGold
+        check("gaze pointer style persists", GazePointerStyle.stored == .champagneGold)
+        if let saved {
+            UserDefaults.standard.set(saved, forKey: GazePointerStyle.defaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: GazePointerStyle.defaultsKey)
+        }
+
+        let cardRect = NSRect(x: 22, y: 342,
+                              width: PreviewResize.defaultSize.width,
+                              height: PreviewResize.defaultSize.height)
+        let midRight = PreviewResize.edges(for: NSPoint(x: cardRect.maxX, y: cardRect.midY), in: cardRect)
+        check("preview resize ignores non-corner side edge", midRight.isEmpty)
+        let midBottom = PreviewResize.edges(for: NSPoint(x: cardRect.midX, y: cardRect.maxY), in: cardRect)
+        check("preview resize ignores non-corner bottom edge", midBottom.isEmpty)
+        let topRightCorner = PreviewResize.edges(for: NSPoint(x: cardRect.maxX - 2, y: cardRect.minY + 2), in: cardRect)
+        check("preview resize detects top-right corner", topRightCorner == [.right, .top])
+        let bottomLeftCorner = PreviewResize.edges(for: NSPoint(x: cardRect.minX + 2, y: cardRect.maxY - 2), in: cardRect)
+        check("preview resize detects bottom-left corner", bottomLeftCorner == [.left, .bottom])
+        let resizedUp = PreviewResize.resizedFlippedRect(
+            from: cardRect, edges: [.right, .top], dx: 120, dy: -60,
+            bounds: NSRect(x: 0, y: 0, width: 1200, height: 800)
+        )
+        check("preview resize expands flipped rect from corner",
+              abs(resizedUp.width - (PreviewResize.defaultSize.width + 120)) < 0.1
+              && abs(resizedUp.height - (PreviewResize.defaultSize.height + 60)) < 0.1)
+        let clampedMin = PreviewResize.resizedFlippedRect(
+            from: cardRect, edges: [.right, .bottom], dx: -500, dy: -500,
+            bounds: NSRect(x: 0, y: 0, width: 1200, height: 800)
+        )
+        check("preview resize clamps to minimum size",
+              clampedMin.width == PreviewResize.minSize.width && clampedMin.height == PreviewResize.minSize.height)
     }
 
     /// A white "eye" with one dark disc in it. The disc sits high in the box,
@@ -716,10 +854,22 @@ enum SelfTest {
         }())
         check("gaze edge scroll detects browser bottom, address bar, left, right and skips HUD pill",
               GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.78)) == .down
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.96)) == .down
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.35, y: 0.09)) == .up
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.02)) == nil
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.03, y: 0.5)) == .left
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.97, y: 0.5)) == .right)
+        check("gaze on Dock survives brief blink dropout and stops when looking away", {
+            let scroller = GazeEdgeScroller()
+            scroller.enabled = true
+            let shortWin = CGRect(x: 0, y: 0.03, width: 1, height: 0.80)
+            _ = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.95), found: true, active: true, bounds: shortWin, at: 0.0)
+            _ = scroller.evaluate(point: nil, found: false, active: true, bounds: shortWin, at: 0.25)
+            let stillReady = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.95), found: true, active: true, bounds: shortWin, at: 1.6)
+            let throughBlink = scroller.evaluate(point: nil, found: false, active: true, bounds: shortWin, at: 1.8)
+            let stopped = scroller.evaluate(point: CGPoint(x: 0.5, y: 0.50), found: true, active: true, bounds: shortWin, at: 1.9)
+            return stillReady == .down && throughBlink == .down && stopped == nil
+        }())
     }
 
     private static func values() {

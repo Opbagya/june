@@ -21,6 +21,14 @@ final class AppState: ObservableObject {
     @Published var calibrationError: Double = 0
     @Published var running = false
     @Published var busyCalibrating = false
+    @Published var pointerStyle: GazePointerStyle = GazePointerStyle.stored {
+        didSet {
+            GazePointerStyle.stored = pointerStyle
+            onPointerStyleChanged?(pointerStyle)
+        }
+    }
+
+    var onPointerStyleChanged: ((GazePointerStyle) -> Void)?
 
     private var poll: Timer?
     private var accessibilityPrompted = false

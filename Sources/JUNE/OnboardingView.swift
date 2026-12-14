@@ -20,16 +20,16 @@ struct OnboardingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            hero.padding(.top, 30)
-            permissions.padding(.top, 28)
-            eyeTracking.padding(.top, 16)
-            Spacer(minLength: 20)
+            hero.padding(.top, 24)
+            permissions.padding(.top, 22)
+            eyeTracking.padding(.top, 14)
+            Spacer(minLength: 16)
             footer
         }
         .padding(.horizontal, 40)
-        .padding(.top, 46)
-        .padding(.bottom, 30)
-        .frame(width: 760, height: 704)
+        .padding(.top, 42)
+        .padding(.bottom, 26)
+        .frame(width: 760, height: 744)
         .background(JColor.paper)
         .onAppear {
             state.refresh()
@@ -154,43 +154,82 @@ struct OnboardingView: View {
     // MARK: - Eye tracking
 
     private var eyeTracking: some View {
-        HStack(spacing: 18) {
-            GazeDiagram()
-                .frame(width: 132, height: 52)
+        VStack(spacing: 0) {
+            HStack(spacing: 18) {
+                GazeDiagram()
+                    .frame(width: 132, height: 52)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Eye tracking")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(JColor.ink)
-                Text(state.calibrated
-                     ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
-                     : "Two tests \u{00B7} 4-corner rounds & 20 targets")
-                    .font(.system(size: 12))
-                    .foregroundStyle(JColor.secondary)
-            }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Eye tracking")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(JColor.ink)
+                    Text(state.calibrated
+                         ? "Calibrated \u{00B7} \(state.calibrationPoints.formatted()) frames \u{00B7} \(Int((state.calibrationError * 100).rounded()))% error"
+                         : "One test \u{00B7} 20 gaze targets")
+                        .font(.system(size: 12))
+                        .foregroundStyle(JColor.secondary)
+                }
 
-            Spacer(minLength: 12)
+                Spacer(minLength: 12)
 
-            VStack(alignment: .trailing, spacing: 5) {
-                Button(state.calibrated ? "Recalibrate" : "Calibrate") { onCalibrate() }
-                    .buttonStyle(QuietButtonStyle())
-                    .disabled(state.camera != .granted)
-                    .opacity(state.camera == .granted ? 1 : 0.4)
-                if state.camera != .granted {
-                    Text("Camera needed")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(JColor.muted)
+                VStack(alignment: .trailing, spacing: 5) {
+                    Button(state.calibrated ? "Recalibrate" : "Calibrate") { onCalibrate() }
+                        .buttonStyle(QuietButtonStyle())
+                        .disabled(state.camera != .granted)
+                        .opacity(state.camera == .granted ? 1 : 0.4)
+                    if state.camera != .granted {
+                        Text("Camera needed")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(JColor.muted)
+                    }
                 }
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Rectangle()
+                .fill(JColor.hairline)
+                .frame(height: 1)
+                .padding(.leading, 18)
+
+            pointerPicker
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
         .background(JColor.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(JColor.hairline, lineWidth: 1)
         )
+    }
+
+    private var pointerPicker: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Gaze pointer")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(JColor.ink)
+                Text(state.pointerStyle.title)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(JColor.secondary)
+            }
+            .frame(width: 158, alignment: .leading)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                ForEach(GazePointerStyle.allCases, id: \.self) { style in
+                    Button {
+                        state.pointerStyle = style
+                    } label: {
+                        PointerSwatch(style: style, selected: state.pointerStyle == style)
+                    }
+                    .buttonStyle(.plain)
+                    .help(style.title)
+                }
+            }
+        }
     }
 
     // MARK: - Footer
@@ -332,5 +371,82 @@ struct GazeDiagram: View {
             }
         }
         .accessibilityLabel("Eye-extent ring calibration")
+    }
+}
+
+struct PointerSwatch: View {
+    let style: GazePointerStyle
+    let selected: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            switch style {
+            case .frostedHalo:
+                let r = CGRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16)
+                ctx.fill(Path(ellipseIn: r), with: .color(.white.opacity(0.14)))
+                ctx.stroke(Path(ellipseIn: r), with: .color(.white.opacity(0.55)), lineWidth: 1.2)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4)), with: .color(.white))
+            case .dualContrast:
+                let r = CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14)
+                ctx.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.45)), lineWidth: 2.2)
+                ctx.stroke(Path(ellipseIn: r), with: .color(.white), lineWidth: 1.1)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 1.8, y: c.y - 1.8, width: 3.6, height: 3.6)), with: .color(.white))
+            case .terracottaPin:
+                let col = Color(red: 0.85, green: 0.38, blue: 0.27)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16)), with: .color(col.opacity(0.24)))
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 3, y: c.y - 3, width: 6, height: 6)), with: .color(col))
+            case .champagneGold:
+                let col = Color(red: 0.84, green: 0.72, blue: 0.49)
+                let r = CGRect(x: c.x - 7.5, y: c.y - 7.5, width: 15, height: 15)
+                ctx.stroke(Path(ellipseIn: r), with: .color(col), lineWidth: 1.3)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4)), with: .color(col))
+            case .cobaltLens:
+                let col = Color(red: 0.30, green: 0.55, blue: 1.0)
+                let r = CGRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16)
+                ctx.fill(Path(ellipseIn: r), with: .color(col.opacity(0.24)))
+                ctx.stroke(Path(ellipseIn: r), with: .color(col.opacity(0.85)), lineWidth: 1.2)
+            case .microTeardrop:
+                var p = Path()
+                p.move(to: CGPoint(x: c.x - 3, y: c.y - 5))
+                p.addLine(to: CGPoint(x: c.x + 6, y: c.y))
+                p.addLine(to: CGPoint(x: c.x + 1, y: c.y + 2))
+                p.addLine(to: CGPoint(x: c.x - 1, y: c.y + 7))
+                p.closeSubpath()
+                ctx.fill(p, with: .color(.white))
+            case .leicaVermilion:
+                let col = Color(red: 0.90, green: 0.28, blue: 0.23)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)), with: .color(col.opacity(0.22)))
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.8, y: c.y - 2.8, width: 5.6, height: 5.6)), with: .color(col))
+            case .indigoOrb:
+                let col = Color(red: 0.42, green: 0.42, blue: 0.90)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18)), with: .color(col.opacity(0.18)))
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11)), with: .color(col.opacity(0.38)))
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5)), with: .color(col))
+            case .dwellArc:
+                let r = CGRect(x: c.x - 7.5, y: c.y - 7.5, width: 15, height: 15)
+                ctx.stroke(Path(ellipseIn: r), with: .color(.white.opacity(0.35)), lineWidth: 1.1)
+                var arc = Path()
+                arc.addArc(center: c, radius: 7.5, startAngle: .degrees(-90), endAngle: .degrees(140), clockwise: false)
+                ctx.stroke(arc, with: .color(Color(red: 0.94, green: 0.62, blue: 0.35)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 1.8, y: c.y - 1.8, width: 3.6, height: 3.6)), with: .color(.white))
+            case .openBrackets:
+                let arm: CGFloat = 3.5
+                let r = CGRect(x: c.x - 6.5, y: c.y - 6.5, width: 13, height: 13)
+                var p = Path()
+                p.move(to: CGPoint(x: r.minX, y: r.minY + arm)); p.addLine(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX + arm, y: r.minY))
+                p.move(to: CGPoint(x: r.maxX - arm, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY + arm))
+                p.move(to: CGPoint(x: r.minX, y: r.maxY - arm)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX + arm, y: r.maxY))
+                p.move(to: CGPoint(x: r.maxX - arm, y: r.maxY)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - arm))
+                ctx.stroke(p, with: .color(.white.opacity(0.9)), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+            }
+        }
+        .frame(width: 28, height: 28)
+        .background(Color(red: 0.11, green: 0.12, blue: 0.15))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(selected ? Color(red: 0.23, green: 0.44, blue: 0.85) : JColor.hairline, lineWidth: selected ? 2 : 1)
+        )
     }
 }

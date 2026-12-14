@@ -35,9 +35,7 @@ final class Actions {
             // Prefer what's already open (running app or existing browser tab)
             // before launching a new app/tab.
             if let running = runningApp(name, minScore: 440) {
-                running.activate()
-                let title = running.localizedName ?? name
-                return Outcome("Switched to \(title)", true)
+                return activateRunning(running, fallbackName: name)
             }
             if AX.isTrustedLive(), let tabHit = AX.selectTab(matching: name) {
                 return Outcome(tabHit.message, true, anchor: tabHit.anchor)
@@ -194,6 +192,12 @@ final class Actions {
             let ok = session.gaze.recenterToPoint(CGPoint(x: 0.5, y: 0.04))
             return Outcome(ok ? "Gaze recentered" : "Look at the top bar to recenter", ok)
 
+        case .recalibrate:
+            guard let onRecalibrate = session.onRecalibrate else {
+                return Outcome("Calibration isn't ready", false)
+            }
+            return onRecalibrate()
+
         case .undo:
             guard let message = session.journal.undo() else {
                 return Outcome("Nothing to undo", false)
@@ -323,6 +327,32 @@ final class Actions {
         guard let best = Fuzzy.best(q, in: loadApps(), key: { $0.name }),
               best.1 >= 300 else { return nil }
         return best.0.url
+    }
+
+    private func activateRunning(_ running: NSRunningApplication, fallbackName: String) -> Outcome {
+        if running.isHidden {
+            _ = running.unhide()
+        }
+        if AX.isTrustedLive() {
+            AX.raiseApp(pid: running.processIdentifier)
+        }
+        NSApp.yieldActivation(to: running)
+        _ = running.activate()
+
+        // Under macOS cooperative activation, `NSRunningApplication.activate()`
+        // from a background process can be ignored or leave a windowless/minimized
+        // app hidden. Routing through LaunchServices ensures it surfaces reliably.
+        if let url = running.bundleURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+                if let error {
+                    NSLog("JUNE: activate failed \(error.localizedDescription)")
+                }
+            }
+        }
+        let title = running.localizedName ?? fallbackName
+        return Outcome("Switched to \(title)", true)
     }
 
     private func launch(_ url: URL) -> Outcome {

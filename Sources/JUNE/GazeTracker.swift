@@ -347,7 +347,21 @@ struct GazeModel {
         }
 
         for i in 1..<d {
-            let penalty = i < GazeFeatures.patchOffset ? ridge * 0.15 : ridge * 8.0
+            let penalty: Double
+            if i == 1 || i == 2 {
+                penalty = ridge * 0.08
+            } else if i < 6 {
+                penalty = ridge * 0.25
+            } else if i == 6 {
+                // Eyelid openness has small variance (~0.03) and covaries with
+                // posture; without heavy regularization it absorbs vertical scale
+                // and traps the pointer toward the top when eyes are relaxed.
+                penalty = ridge * 35.0
+            } else if i < GazeFeatures.patchOffset {
+                penalty = ridge * 3.0
+            } else {
+                penalty = ridge * 8.0
+            }
             a[i][i] += penalty
         }
         a[0][0] = 1
@@ -526,10 +540,10 @@ enum GazeModelStore {
 
 /// Build-time diagnostic snapshot of one camera frame: the camera image plus
 /// the face, nose, eye contours, patch crop boxes, and pupil points JUNE read
-/// from it. Off by default in user-facing builds (`JUNE_GAZE_PREVIEW=1` or `P` enables it).
+/// from it. Visible by default (`JUNE_NO_PREVIEW=1` hides it).
 struct GazeDebugFrame {
     static let enabled = ProcessInfo.processInfo.environment["JUNE_NO_PREVIEW"] == nil
-    static let defaultVisible = ProcessInfo.processInfo.environment["JUNE_GAZE_PREVIEW"] == "1"
+    static let defaultVisible = ProcessInfo.processInfo.environment["JUNE_NO_PREVIEW"] == nil
 
     let image: CGImage
     let size: CGSize                // pixel dimensions
@@ -607,6 +621,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.june.gaze")
     private var lastProcessed = Date.distantPast
+    private var lastDebugSent = Date.distantPast
     private var model: GazeModel?
     private var fitted = false
     private var samples: [GazeSample] = []
@@ -814,7 +829,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             self.guide = point
             let startIdx = self.samples.count
 
-            let prior = Array(self.recentFeatures.suffix(6))
+            let prior = Array(self.recentFeatures.suffix(8))
             let meanPupil = prior.isEmpty ? nil : CGPoint(
                 x: prior.map { $0[1] }.reduce(0, +) / Double(prior.count),
                 y: prior.map { $0[2] }.reduce(0, +) / Double(prior.count))
@@ -828,7 +843,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             }
 
             self.burstTarget = point
-            self.burstRemaining = 4
+            self.burstRemaining = 5
             self.burstCompletion = { [weak self] total, _ in
                 guard let self else { return }
                 if isCenter, plausible {
@@ -913,7 +928,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
         // A ring on an axis is the easiest to confuse with its neighbour.
         let onAxis = abs(target.x - 0.5) < 0.06 || abs(target.y - 0.5) < 0.06
-        return angle <= (onAxis ? 0.52 : 0.70)          // 30° / 40°
+        return angle <= (onAxis ? 0.65 : 0.85)          // 37° / 49°
     }
 
     /// Folds a confirmed target into the live pupil→screen mapping.
@@ -1024,7 +1039,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             onFrame(pixel, now.timeIntervalSinceReferenceDate)
         }
 
-        guard now.timeIntervalSince(lastProcessed) >= 1.0 / 18.0 else { return }
+        guard now.timeIntervalSince(lastProcessed) >= 1.0 / 32.0 else { return }
         lastProcessed = now
 
         let request = VNDetectFaceLandmarksRequest()
@@ -1048,7 +1063,9 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         emitCounters()
 
         if GazeDebugFrame.enabled, captureDebugFrames, onDebug != nil,
+           now.timeIntervalSince(lastDebugSent) >= 1.0 / 24.0,
            let snapshot = Self.debugSnapshot(face: faces.first, pixel: pixel, extracted: extracted) {
+            lastDebugSent = now
             DispatchQueue.main.async { self.onDebug?(snapshot) }
         }
 
@@ -1059,7 +1076,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
 
         frames += 1
         recentFeatures.append(features)
-        if recentFeatures.count > 8 { recentFeatures.removeFirst(recentFeatures.count - 8) }
+        if recentFeatures.count > 12 { recentFeatures.removeFirst(recentFeatures.count - 12) }
 
         if streaming {
             samples.append(GazeSample(features: features, x: Double(guide.x), y: Double(guide.y)))
@@ -1280,7 +1297,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let openness = (left.open + right.open) / 2
 
         // A blink has no gaze in it, and a closed eye has no picture either.
-        guard openness > 0.12, openness < 0.95 else { return nil }
+        guard openness > 0.105, openness < 0.95 else { return nil }
 
         guard let leftPatch = patch(leftPoints, frame: frame),
               let rightPatch = patch(rightPoints, frame: frame) else { return nil }
@@ -1501,13 +1518,29 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         guard bw >= 6, bh >= 3 else { return nil }
         let openness = bh / bw
 
-        // Inner horizontal band excludes the corners, while keeping nearly all
-        // of the vertical height (top 4% margin only) so upward gaze isn't clipped.
-        let x0 = max(0, Int(minX + bw * 0.16))
-        let x1 = min(frame.width - 1, Int(maxX - bw * 0.16))
-        let y0 = max(0, Int(minY + bh * 0.10))
-        let y1 = min(frame.height - 1, Int(maxY - bh * 0.04))
+        // Inner horizontal band excludes the corners while clipping top 8%
+        // upper eyelashes, and ray-casting keeps pixels inside the almond eye
+        // contour so shadowed eyelid corners cannot skew the iris centroid.
+        let x0 = max(0, Int(minX + bw * 0.14))
+        let x1 = min(frame.width - 1, Int(maxX - bw * 0.14))
+        let y0 = max(0, Int(minY + bh * 0.08))
+        let y1 = min(frame.height - 1, Int(maxY - bh * 0.08))
         guard x1 > x0 + 2, y1 > y0 + 1 else { return nil }
+
+        func inEyePolygon(_ x: Double, _ y: Double) -> Bool {
+            var inside = false
+            var j = raw.count - 1
+            for i in 0..<raw.count {
+                let xi = Double(raw[i].x), yi = Double(raw[i].y)
+                let xj = Double(raw[j].x), yj = Double(raw[j].y)
+                if ((yi > y) != (yj > y)) &&
+                    (x < (xj - xi) * (y - yi) / ((yj - yi) != 0 ? (yj - yi) : 1e-9) + xi) {
+                    inside.toggle()
+                }
+                j = i
+            }
+            return inside
+        }
 
         var values: [Double] = []
         var px: [Int] = []
@@ -1519,7 +1552,7 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         for yv in y0...y1 {
             let row = frame.height - 1 - yv
             if row < 0 || row >= frame.height { continue }
-            for xv in x0...x1 {
+            for xv in x0...x1 where inEyePolygon(Double(xv) + 0.5, Double(yv) + 0.5) {
                 values.append(frame.luma(x: xv, y: row))
                 px.append(xv)
                 py.append(yv)

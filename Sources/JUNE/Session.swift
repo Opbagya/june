@@ -24,6 +24,7 @@ final class Session {
     let journal = UndoJournal()
     let speech = SpeechEngine()
     lazy var actions = Actions(session: self)
+    var onRecalibrate: (() -> Actions.Outcome)?
 
     func say(_ text: String, style: HUD.Style = .info, hold: TimeInterval = 2.0, detail: String? = nil) {
         hud.show(text, style: style, duration: hold, detail: detail)

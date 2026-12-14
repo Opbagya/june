@@ -371,11 +371,19 @@ enum AX {
         return click(atGaze: normalized, right: false)
     }
 
-    /// "Click" / "right click" — a pointer click exactly where the dot is, so
-    /// apps that draw their own controls behave like a real mouse.
+    /// "Click" / "right click" — moves the real pointer to the gaze point and
+    /// posts a standard HID click event so video players (e.g. YouTube) and
+    /// custom web controls react identically to a physical mouse click.
     static func click(atGaze normalized: CGPoint, right: Bool) -> (message: String, anchor: CGPoint?)? {
         guard let p = screenPoint(fromGaze: normalized) else { return nil }
         let source = CGEventSource(stateID: .hidSystemState)
+        CGWarpMouseCursorPosition(p)
+        if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                              mouseCursorPosition: p, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+        }
+        usleep(12_000)
+
         let button: CGMouseButton = right ? .right : .left
         let downType: CGEventType = right ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = right ? .rightMouseUp : .leftMouseUp
@@ -385,6 +393,8 @@ enum AX {
                                mouseCursorPosition: p, mouseButton: button) else {
             return nil
         }
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
         down.post(tap: .cghidEventTap)
         usleep(22_000)
         up.post(tap: .cghidEventTap)
@@ -395,6 +405,21 @@ enum AX {
             if !t.isEmpty { label = " \(t)" }
         }
         return (right ? "Right-clicked\(label)" : "Clicked\(label)", normalized)
+    }
+
+    /// Un-minimizes (when all windows are minimized) and raises an app's window
+    /// so bringing a background app forward always surfaces a visible window.
+    static func raiseApp(pid: pid_t) {
+        let axApp = appElement(pid)
+        guard let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement], !wins.isEmpty else {
+            return
+        }
+        let open = wins.first { (attr($0, kAXMinimizedAttribute) as? Bool) != true }
+        let target = open ?? wins[0]
+        if open == nil {
+            _ = AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+        _ = AXUIElementPerformAction(target, kAXRaiseAction as CFString)
     }
 
     // MARK: - Windows

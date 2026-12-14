@@ -26,6 +26,7 @@ enum Intent {
     case undo
     case lock
     case recenterGaze
+    case recalibrate
     case unknown
 }
 
@@ -33,13 +34,14 @@ enum Intent {
 enum Grammar {
 
     static let verbs: Set<String> = [
-        "open", "launch", "start", "go", "back", "forward", "play", "add",
+        "open", "launch", "start", "bring", "focus", "activate", "go", "back", "forward", "play", "add",
         "quit", "close", "end", "click", "show", "hide",
         "minimise", "minimize",
         "brighter", "darker", "dim", "louder", "quieter", "softer", "mute", "unmute",
         "increase", "raise", "boost", "reduce", "decrease", "lower",
         "new", "next", "previous", "switch",
-        "stop", "undo", "lock", "recenter", "recentre", "volume", "brightness", "turn", "more", "less"
+        "stop", "undo", "lock", "recenter", "recentre", "recalibrate", "calibrate",
+        "volume", "brightness", "turn", "more", "less"
     ]
 
     /// Lower-cased, wake-word & polite filler stripped, punctuation removed.
@@ -64,6 +66,7 @@ enum Grammar {
         let leadIns = [
             "can you ", "could you ", "would you ", "will you ",
             "please ", "just ", "go ahead and ", "go ahead ",
+            "do a ", "make a ", "perform a ",
             "i want to ", "i would like to ", "i'd like to ",
             "let's ", "lets ", "help me ", "kindly ", "now "
         ]
@@ -119,11 +122,12 @@ enum Grammar {
         guard let first = words.first, let last = words.last else { return false }
 
         let bareVerbs: Set<String> = [
-            "open", "launch", "start", "go", "quit", "close", "end",
-            "click", "show", "minimize", "minimise", "switch", "increase",
+            "open", "launch", "start", "bring", "focus", "activate", "go", "quit", "close", "end",
+            "left", "right", "show", "minimize", "minimise", "switch", "increase",
             "reduce", "decrease", "lower", "raise", "turn", "can", "could", "please"
         ]
         if words.count == 1 && bareVerbs.contains(first) { return true }
+        if s == "left mouse" || s == "right mouse" { return true }
 
         let danglingEndings: Set<String> = [
             "the", "a", "an", "to", "my", "this", "that", "current", "active",
@@ -132,6 +136,16 @@ enum Grammar {
         if danglingEndings.contains(last) { return true }
         if isVerbFirst(s) && parse(raw) == nil { return true }
         return false
+    }
+
+    /// Returns `false` for a standalone left-click prefix ("left", "left mouse")
+    /// or `true` for a standalone right-click prefix ("right", "right mouse")
+    /// when STT pauses between the side word and "click".
+    static func pendingClickSide(for raw: String) -> Bool? {
+        let s = normalize(raw)
+        if s == "left" || s == "left mouse" { return false }
+        if s == "right" || s == "right mouse" { return true }
+        return nil
     }
 
     /// Returns nil for "not a command", so the caller can ignore it.
@@ -154,10 +168,15 @@ enum Grammar {
         }
 
         // Pointer commands act where the gaze dot is.
-        if s == "right click" || s == "right-click" || s == "secondary click" {
+        if s == "right click" || s == "right-click" || s == "secondary click"
+            || s == "right mouse click" || s == "mouse right click"
+            || s.hasPrefix("right click ") || s.hasPrefix("right-click ") || s.hasPrefix("right mouse click ") {
             return .rightClickAtGaze
         }
-        if s == "left click" || s == "left-click" {
+        if s == "left click" || s == "left-click" || s == "primary click"
+            || s == "left mouse click" || s == "mouse left click" || s == "mouse click"
+            || s.hasPrefix("left click ") || s.hasPrefix("left-click ")
+            || s.hasPrefix("left mouse click ") || s.hasPrefix("mouse click ") {
             return .clickAtGaze
         }
         if s == "add to cart" || s == "add this to cart" || s == "add it to cart"
@@ -181,21 +200,27 @@ enum Grammar {
         if let delta = adjustment(s) { return .adjust(delta) }
 
         switch first {
-        case "open", "launch":
-            let rawTarget = rest(1)
-            if s.hasSuffix(" tab") || s.contains("new tab") {
-                if let name = tabName(Array(words.dropFirst())) {
-                    if name == "left" { return .switchTab(false) }
-                    if name == "right" { return .switchTab(true) }
-                    if !["new", "blank", "another", "empty"].contains(name) {
-                        return .switchToTab(name)
+        case "open", "launch", "bring", "focus", "activate":
+            var rawTarget = rest(1)
+            if first == "bring", rawTarget.hasPrefix("up ") {
+                rawTarget = String(rawTarget.dropFirst(3))
+            }
+            if first == "open" || first == "launch" {
+                if s.hasSuffix(" tab") || s.contains("new tab") {
+                    if let name = tabName(Array(words.dropFirst())) {
+                        if name == "left" { return .switchTab(false) }
+                        if name == "right" { return .switchTab(true) }
+                        if !["new", "blank", "another", "empty"].contains(name) {
+                            return .switchToTab(name)
+                        }
                     }
+                    return .newTab
                 }
-                return .newTab
             }
             let target = cleanTarget(rawTarget)
-            if target.isEmpty { return .openAtGaze }
-            if ["it", "this", "that", "here", "there", "product", "this product",
+            if target.isEmpty { return (first == "open" || first == "launch") ? .openAtGaze : nil }
+            if (first == "open" || first == "launch"),
+               ["it", "this", "that", "here", "there", "product", "this product",
                 "video", "this video", "link", "this link", "page"].contains(target) {
                 return .openAtGaze
             }
@@ -257,7 +282,8 @@ enum Grammar {
             let target = rest(1)
             let cleaned = cleanTarget(target)
             if cleaned.isEmpty { return target.isEmpty ? .clickAtGaze : nil }
-            if ["it", "this", "that", "here", "there"].contains(cleaned) {
+            if ["it", "this", "that", "here", "there", "now", "once",
+                "on it", "on this", "on that"].contains(cleaned) {
                 return .clickAtGaze
             }
             let openOnly = target.hasSuffix(" menu")
@@ -375,6 +401,7 @@ enum Grammar {
 
         case "start":
             let r = rest(1)
+            if r == "calibration" || r == "calibrating" || r == "recalibration" { return .recalibrate }
             let target = cleanTarget(r)
             if !target.isEmpty { return .openApp(target) }
             return nil
@@ -388,6 +415,14 @@ enum Grammar {
 
         case "recenter", "recentre":
             return .recenterGaze
+
+        case "recalibrate", "calibrate":
+            let r = rest(1)
+            if r.isEmpty || ["gaze", "eyes", "my eyes", "eye tracking", "tracking", "cursor", "pointer", "now", "screen"].contains(r)
+                || s.contains("position") || s.contains("current") || s.contains("eye") {
+                return .recalibrate
+            }
+            return nil
 
         default:
             // Common fast actions even if word order shifted ("brightness down", "volume up").

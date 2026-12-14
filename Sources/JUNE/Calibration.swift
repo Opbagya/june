@@ -78,6 +78,12 @@ final class CalibrationCanvas: NSView {
     var trail: [CGPoint] = []
     var debugFrame: GazeDebugFrame?
     var showDebugPreview = GazeDebugFrame.defaultVisible
+    var onMinimizePreview: (() -> Void)?
+    private(set) var previewMinimizeRect: NSRect = .zero
+    private(set) var previewCardRect: NSRect = .zero
+    private var customPreviewRect: NSRect?
+    private var previewResizeState: (edges: PreviewResize.Edges, startPoint: NSPoint, startRect: NSRect)?
+    private var previewDragState: (startPoint: NSPoint, startRect: NSRect)?
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -102,6 +108,10 @@ final class CalibrationCanvas: NSView {
         progress = 0
         trail.removeAll()
         debugFrame = nil
+        previewMinimizeRect = .zero
+        previewCardRect = .zero
+        previewResizeState = nil
+        previewDragState = nil
         needsDisplay = true
     }
 
@@ -230,168 +240,113 @@ final class CalibrationCanvas: NSView {
         NSBezierPath(ovalIn: NSRect(x: center.x - 4.5, y: center.y - 4.5, width: 9, height: 9)).fill()
     }
 
-    /// Build-time live camera & landmark view (press P to toggle), tucked at the
-    /// bottom-left corner so it stays clear of targets.
+    /// Live Optical Lab camera & landmark view during calibration, tucked at the
+    /// bottom-left corner with a clickable minimise button and border-drag resize.
     private func drawDebugPreview() {
         guard showDebugPreview, let frame = debugFrame,
-              frame.size.width > 0, frame.size.height > 0 else { return }
-
-        let cardW: CGFloat = 204
-        let videoH = cardW * (frame.size.height / frame.size.width)
-        let footerH: CGFloat = 66
-        let cardH = videoH + footerH
-        let cardX: CGFloat = 22
-        let cardY = bounds.height - cardH - 54
-        let cardRect = NSRect(x: cardX, y: cardY, width: cardW, height: cardH)
-        let videoRect = NSRect(x: cardRect.minX, y: cardRect.minY, width: cardW, height: videoH)
-
-        NSColor(calibratedWhite: 0.10, alpha: 0.96).setFill()
-        let bg = NSBezierPath(roundedRect: cardRect, xRadius: 8, yRadius: 8)
-        bg.fill()
-
-        if let ctx = NSGraphicsContext.current?.cgContext {
-            ctx.saveGState()
-            let clip = NSBezierPath(roundedRect: videoRect, xRadius: 8, yRadius: 8)
-            clip.addClip()
-            ctx.translateBy(x: videoRect.maxX, y: videoRect.maxY)
-            ctx.scaleBy(x: -1, y: -1)
-            ctx.draw(frame.image, in: CGRect(origin: .zero, size: videoRect.size))
-            ctx.restoreGState()
+              frame.size.width > 0, frame.size.height > 0 else {
+            previewMinimizeRect = .zero
+            previewCardRect = .zero
+            return
         }
 
-        func mapPoint(_ p: CGPoint) -> CGPoint {
-            let x = videoRect.minX + (1.0 - p.x / frame.size.width) * videoRect.width
-            let y = videoRect.minY + (1.0 - p.y / frame.size.height) * videoRect.height
-            return CGPoint(x: x, y: y)
-        }
+        let defaultW = PreviewResize.defaultSize.width
+        let defaultH = PreviewResize.defaultSize.height
+        let cardRect = customPreviewRect ?? NSRect(
+            x: 22,
+            y: bounds.height - defaultH - 44,
+            width: defaultW,
+            height: defaultH
+        )
+        previewCardRect = cardRect
 
-        func mapRect(_ r: CGRect) -> NSRect {
-            let p1 = mapPoint(CGPoint(x: r.minX, y: r.minY))
-            let p2 = mapPoint(CGPoint(x: r.maxX, y: r.maxY))
-            return NSRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y),
-                          width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
-        }
-
-        func strokePoints(_ pts: [CGPoint], color: NSColor, width: CGFloat, closed: Bool) {
-            guard pts.count > 1 else { return }
-            let path = NSBezierPath()
-            path.lineWidth = width
-            path.lineJoinStyle = .round
-            for (i, pt) in pts.enumerated() {
-                let m = mapPoint(pt)
-                if i == 0 { path.move(to: m) } else { path.line(to: m) }
-            }
-            if closed { path.close() }
-            color.setStroke()
-            path.stroke()
-        }
-
-        if let fb = frame.faceBox {
-            let pix = CGRect(x: fb.minX * frame.size.width,
-                             y: fb.minY * frame.size.height,
-                             width: fb.width * frame.size.width,
-                             height: fb.height * frame.size.height)
-            let rectPath = NSBezierPath(rect: mapRect(pix))
-            rectPath.lineWidth = 1
-            NSColor.white.withAlphaComponent(0.35).setStroke()
-            rectPath.stroke()
-        }
-
-        strokePoints(frame.faceContour, color: NSColor.white.withAlphaComponent(0.45), width: 1, closed: false)
-        strokePoints(frame.nose, color: NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.25, alpha: 0.92), width: 1.3, closed: true)
-        strokePoints(frame.noseCrest, color: NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.25, alpha: 0.92), width: 1.3, closed: false)
-
-        if let lc = frame.leftCrop {
-            let p = NSBezierPath(rect: mapRect(lc))
-            p.lineWidth = 1
-            NSColor(calibratedRed: 0.35, green: 0.78, blue: 0.98, alpha: 0.85).setStroke()
-            p.stroke()
-        }
-        if let rc = frame.rightCrop {
-            let p = NSBezierPath(rect: mapRect(rc))
-            p.lineWidth = 1
-            NSColor(calibratedRed: 0.35, green: 0.78, blue: 0.98, alpha: 0.85).setStroke()
-            p.stroke()
-        }
-
-        let eyeColor = NSColor(calibratedRed: 0.30, green: 0.88, blue: 0.52, alpha: 0.95)
-        strokePoints(frame.leftEye, color: eyeColor, width: 1.2, closed: true)
-        strokePoints(frame.rightEye, color: eyeColor, width: 1.2, closed: true)
-
-        for pupil in [frame.leftPupil, frame.rightPupil].compactMap({ $0 }) {
-            let m = mapPoint(pupil)
-            let cross = NSBezierPath()
-            cross.lineWidth = 1
-            cross.move(to: NSPoint(x: m.x - 6, y: m.y))
-            cross.line(to: NSPoint(x: m.x + 6, y: m.y))
-            cross.move(to: NSPoint(x: m.x, y: m.y - 6))
-            cross.line(to: NSPoint(x: m.x, y: m.y + 6))
-            NSColor.white.withAlphaComponent(0.85).setStroke()
-            cross.stroke()
-
-            NSColor(calibratedRed: 0.95, green: 0.36, blue: 0.28, alpha: 1).setFill()
-            NSBezierPath(ovalIn: NSRect(x: m.x - 2.5, y: m.y - 2.5, width: 5, height: 5)).fill()
-        }
-
-        // Where the eyes are pointing right now, from each pupil.
-        if let gaze {
-            for pupil in [frame.leftPupil, frame.rightPupil].compactMap({ $0 }) {
-                PreviewRay.strokeRay(from: mapPoint(pupil), gaze: gaze)
-            }
-        }
-
-        let stripY = videoRect.maxY + 6
-        drawEyeCrop(frame.rightCropImage, at: NSPoint(x: cardRect.minX + 8, y: stripY), label: "R")
-        drawEyeCrop(frame.leftCropImage, at: NSPoint(x: cardRect.minX + 92, y: stripY), label: "L")
-
-        let info = String(format: "open %.2f\nP hide", frame.openness)
-        let infoAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.75)
-        ]
-        (info as NSString).draw(at: NSPoint(x: cardRect.minX + 168, y: stripY + 10),
-                                withAttributes: infoAttrs)
-
-        NSColor.black.withAlphaComponent(0.22).setStroke()
-        bg.lineWidth = 1
-        bg.stroke()
+        let btns = OpticalLabPreview.draw(in: cardRect,
+                                          frame: frame,
+                                          gaze: gaze,
+                                          faceFound: faceFound,
+                                          stats: stats ?? "",
+                                          collapsed: false,
+                                          showClose: false,
+                                          footerAction: "P hide")
+        previewMinimizeRect = btns.minimizeRect
     }
 
-    /// One eye at real camera resolution, larger than the 6×4 model summary.
-    /// If the crop is missing the box stays as a dark placeholder, so the
-    /// layout does not jump.
-    private func drawEyeCrop(_ image: CGImage?, at origin: NSPoint, label: String) {
-        let height: CGFloat = 54
-        let width: CGFloat = 74
-        let box = NSRect(x: origin.x, y: origin.y, width: width, height: height)
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds,
+                                       options: [.mouseMoved, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
 
-        NSColor(calibratedWhite: 0.16, alpha: 1).setFill()
-        NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).fill()
-
-        if let image, let ctx = NSGraphicsContext.current?.cgContext {
-            // Mirror it like the video beside it, and keep the eye's aspect.
-            let fit = min(box.width / CGFloat(image.width), box.height / CGFloat(image.height))
-            let w = CGFloat(image.width) * fit
-            let h = CGFloat(image.height) * fit
-            let target = NSRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
-            ctx.saveGState()
-            NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).addClip()
-            ctx.translateBy(x: target.maxX, y: target.maxY)
-            ctx.scaleBy(x: -1, y: -1)
-            ctx.interpolationQuality = .high
-            ctx.draw(image, in: CGRect(origin: .zero, size: target.size))
-            ctx.restoreGState()
+    override func mouseMoved(with event: NSEvent) {
+        guard showDebugPreview, !previewCardRect.isEmpty else {
+            NSCursor.arrow.set()
+            return
         }
+        let p = convert(event.locationInWindow, from: nil)
+        let edges = PreviewResize.edges(for: p, in: previewCardRect, excluding: [previewMinimizeRect])
+        PreviewResize.cursor(for: edges).set()
+    }
 
-        NSColor.white.withAlphaComponent(0.25).setStroke()
-        NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).stroke()
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if showDebugPreview, !previewMinimizeRect.isEmpty,
+           previewMinimizeRect.insetBy(dx: -6, dy: -6).contains(p) {
+            onMinimizePreview?()
+            return
+        }
+        if showDebugPreview, !previewCardRect.isEmpty {
+            let edges = PreviewResize.edges(for: p, in: previewCardRect, excluding: [previewMinimizeRect])
+            if !edges.isEmpty {
+                previewResizeState = (edges, p, previewCardRect)
+                return
+            }
+            if previewCardRect.contains(p), p.y <= previewCardRect.minY + 32 {
+                previewDragState = (p, previewCardRect)
+                return
+            }
+        }
+        super.mouseDown(with: event)
+    }
 
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 8.5, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.75)
-        ]
-        (label as NSString).draw(at: NSPoint(x: origin.x + 4, y: origin.y + 2),
-                                 withAttributes: attrs)
+    override func mouseDragged(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if let state = previewResizeState {
+            let next = PreviewResize.resizedFlippedRect(
+                from: state.startRect,
+                edges: state.edges,
+                dx: p.x - state.startPoint.x,
+                dy: p.y - state.startPoint.y,
+                bounds: bounds
+            )
+            customPreviewRect = next
+            previewCardRect = next
+            needsDisplay = true
+            return
+        }
+        if let drag = previewDragState {
+            let safe = bounds.insetBy(dx: 8, dy: 8)
+            var next = drag.startRect.offsetBy(dx: p.x - drag.startPoint.x, dy: p.y - drag.startPoint.y)
+            next.origin.x = min(max(safe.minX, next.origin.x), safe.maxX - next.width)
+            next.origin.y = min(max(safe.minY, next.origin.y), safe.maxY - next.height)
+            customPreviewRect = next
+            previewCardRect = next
+            needsDisplay = true
+            return
+        }
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        previewResizeState = nil
+        previewDragState = nil
+        super.mouseUp(with: event)
+    }
+
+    func minimizeButtonHitTest(_ point: NSPoint) -> Bool {
+        showDebugPreview && !previewMinimizeRect.isEmpty
+            && previewMinimizeRect.insetBy(dx: -6, dy: -6).contains(point)
     }
 
     private func drawChrome() {
@@ -440,8 +395,7 @@ final class CalibrationCanvas: NSView {
             }
         }
 
-        let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}"
-                          : (provisional ? "Hollow ring = live estimate  \u{00B7}  solid dot = calibrated" : nil))
+        let hint = note ?? (!faceFound ? "Looking for your eyes\u{2026}" : nil)
         if let hint {
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
@@ -496,6 +450,11 @@ final class CalibrationWindow: NSWindow {
 
 final class CalibrationController {
 
+    /// In-memory session flag: when the user clicks minimise on the calibration
+    /// camera preview (e.g. for screen recording), keep it hidden until JUNE
+    /// is restarted or toggled back with P.
+    private static var previewHiddenForSession = false
+
     private enum Stage {
         case waitingEnter
         case targetReach(Int)
@@ -515,6 +474,7 @@ final class CalibrationController {
     private var test2Targets: [CalibrationPath.Target] = []
     private var reachHold: TimeInterval = 0
     private var confirmingCircle = false
+    private var retriedAnchors: Set<Int> = []
 
     private var finished = false
     private var onFinish: ((Int, Double) -> Void)?
@@ -543,16 +503,25 @@ final class CalibrationController {
         window.hasShadow = false
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
+        window.acceptsMouseMovedEvents = true
         window.contentView = canvas
         window.onEscape = { [weak self] in self?.cancel() }
         window.onConfirm = { [weak self] in self?.handleEnterOrSpace() }
         window.onTogglePreview = { [weak self] in
             guard let self else { return }
-            self.canvas.showDebugPreview.toggle()
-            self.tracker.captureDebugFrames = self.canvas.showDebugPreview
-            if !self.canvas.showDebugPreview { self.canvas.debugFrame = nil }
-            self.canvas.needsDisplay = true
+            self.setPreviewVisible(!self.canvas.showDebugPreview)
         }
+        canvas.onMinimizePreview = { [weak self] in
+            self?.setPreviewVisible(false)
+        }
+    }
+
+    private func setPreviewVisible(_ visible: Bool) {
+        Self.previewHiddenForSession = !visible
+        canvas.showDebugPreview = visible
+        tracker.captureDebugFrames = visible
+        if !visible { canvas.debugFrame = nil }
+        canvas.needsDisplay = true
     }
 
     func present(parent: NSWindow?,
@@ -585,6 +554,7 @@ final class CalibrationController {
         lastTickAt = Date()
         reachHold = 0
         confirmingCircle = false
+        retriedAnchors.removeAll()
         finished = false
         eyesSeen = false
         seenTotal = 0
@@ -593,15 +563,16 @@ final class CalibrationController {
 
         canvas.frame = screen.frame
         canvas.reset()
-        canvas.showDebugPreview = true
-        tracker.captureDebugFrames = true
+        let showPreview = !Self.previewHiddenForSession
+        canvas.showDebugPreview = showPreview
+        tracker.captureDebugFrames = showPreview
         canvas.targets = test2Targets
         canvas.provisional = true
         canvas.testLabel = "Calibration"
         canvas.guide = CalibrationPath.center.point
-        canvas.message = "Look straight at the centre of the screen"
-        canvas.submessage = "Keep your head still, facing the camera. 20 dots will appear on the edges, corners and across the screen \u{2014} just look at each one until it turns green. Press P to hide or show the camera view."
-        canvas.actionHint = "Press Enter to start"
+        canvas.message = "Sit comfortably and face the screen"
+        canvas.submessage = "Sit in your normal position so you can see the whole screen easily. Look at the center dot, then follow each dot until it turns green. Press P to hide camera."
+        canvas.actionHint = "Press Enter or Space to start"
 
         window.setFrame(screen.frame, display: true)
         window.makeKeyAndOrderFront(nil)
@@ -729,32 +700,41 @@ final class CalibrationController {
     private func commitTarget(_ idx: Int) {
         guard idx < test2Targets.count, !confirmingCircle else { return }
         confirmingCircle = true
-        // Hit confirmation for whoever is watching the screen.
-        Chime.shared.strike()
-        canvas.targetReached = true
         canvas.dwellFraction = 1
-        canvas.note = "Reached"
+        canvas.note = "Capturing\u{2026}"
         canvas.needsDisplay = true
 
         let target = test2Targets[idx]
         tracker.captureTarget(target.point, isCenter: target.name == "Center") { [weak self] _, recorded in
             guard let self, !self.finished else { return }
-            if !recorded {
+            let shouldRetryAnchor = !recorded && idx < 9 && !self.retriedAnchors.contains(idx)
+            if recorded {
+                Chime.shared.strike()
+                self.canvas.targetReached = true
+                self.canvas.note = "Reached"
+            } else if shouldRetryAnchor {
+                self.retriedAnchors.insert(idx)
+                self.canvas.note = "Look directly at \(target.name)"
+            } else {
                 // The eyes were not pointing at this target, so the samples are
                 // dropped rather than labelled with a target they never saw.
                 self.canvas.note = "Skipped — eyes were not on that one"
-                self.canvas.needsDisplay = true
             }
+            self.canvas.needsDisplay = true
             // Once all 9 outer compass + center targets are collected, refit so
             // the 11 random quadrant targets run with the calibrated edge fit.
-            if idx == 8 {
+            if idx == 8 && !shouldRetryAnchor {
                 self.tracker.refitFromCollected()
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + (recorded ? 0.20 : 1.30)) { [weak self] in
+            let delay: TimeInterval = recorded ? 0.22 : (shouldRetryAnchor ? 0.75 : 1.15)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, !self.finished else { return }
                 self.confirmingCircle = false
                 self.canvas.targetReached = false
-                if idx + 1 < self.test2Targets.count {
+                if shouldRetryAnchor {
+                    self.enterTargetStep(idx)
+                    self.canvas.note = "Look directly at \(target.name)"
+                } else if idx + 1 < self.test2Targets.count {
                     self.enterTargetStep(idx + 1)
                 } else {
                     self.finish()
@@ -792,6 +772,7 @@ final class CalibrationController {
         stageStartedAt = Date()
         reachHold = 0
         confirmingCircle = false
+        retriedAnchors.removeAll()
         canvas.targetReached = false
         canvas.activeIndex = idx
         canvas.completedCount = idx
@@ -842,17 +823,17 @@ final class CalibrationController {
         canvas.needsDisplay = true
 
         let success = result.ok
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
             guard let self else { return }
             self.window.orderOut(nil)
             if success {
                 self.onFinish?(result.frames, result.rms)
             } else {
                 self.onCancel?()
-            }
-            if let parent = self.parentWindow {
-                parent.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                if let parent = self.parentWindow {
+                    parent.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                }
             }
         }
     }
