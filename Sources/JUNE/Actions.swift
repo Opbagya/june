@@ -53,24 +53,25 @@ final class Actions {
             }
             return Outcome(hit.message, true, anchor: hit.anchor)
 
-        case .addToCartAtGaze:
+        case .search(let query):
             guard AX.isTrustedLive() else { return permissionOutcome() }
-            if let hit = AX.pressButton(matching: "add to cart", nearGaze: session.lastGaze)
-                ?? AX.pressButton(matching: "add to bag", nearGaze: session.lastGaze) {
-                return Outcome(hit.message, true, anchor: hit.anchor)
+            guard let hit = AX.searchInActivePage(query) else {
+                return Outcome("No search box found here", false)
             }
-            if let gaze = session.lastGaze, let hit = AX.pressAtGaze(gaze) {
-                return Outcome(hit.message, true, anchor: hit.anchor)
-            }
-            return Outcome("Couldn't find Add to Cart", false)
+            return Outcome(hit.message, true, anchor: hit.anchor)
 
         case .history(let forward):
+            if AX.frontApp()?.bundleIdentifier == Bundle.main.bundleIdentifier,
+               AX.ensureBrowserFrontmost() {
+                usleep(80_000)
+            }
             let ok = Keys.command(forward ? "]" : "[")
             return Outcome(ok ? (forward ? "Forward" : "Back") : "Can't go back here", ok)
 
         case .pressAtGaze:
             guard AX.isTrustedLive() else { return permissionOutcome() }
             guard let gaze = session.lastGaze else { return lookAwayOutcome() }
+            AX.recordActiveTabIfNeeded(force: true)
             guard let hit = AX.pressAtGaze(gaze) else {
                 return Outcome("Nothing to press there", false)
             }
@@ -79,6 +80,7 @@ final class Actions {
         case .clickAtGaze:
             guard AX.isTrustedLive() else { return permissionOutcome() }
             guard let gaze = session.lastGaze else { return lookAwayOutcome() }
+            AX.recordActiveTabIfNeeded(force: true)
             guard let hit = AX.click(atGaze: gaze, right: false) else {
                 return Outcome("I can't tell where you're looking", false)
             }
@@ -169,7 +171,13 @@ final class Actions {
             return Outcome(on ? "Muted" : "Unmuted", true)
 
         case .newTab:
-            let ok = Keys.command("t")
+            if AX.runningBrowser() == nil {
+                if let url = findApp("brave browser") ?? findApp("safari") {
+                    return launch(url)
+                }
+                return Outcome("Open a browser first", false)
+            }
+            let ok = AX.openNewTabInBrowser()
             if ok {
                 session.journal.record("opening a tab") {
                     Keys.command("w") ? "Closed that new tab" : nil
@@ -177,7 +185,26 @@ final class Actions {
             }
             return Outcome(ok ? "New tab" : "That app doesn't take new tabs", ok)
 
+        case .refreshTab:
+            if AX.frontApp()?.bundleIdentifier == Bundle.main.bundleIdentifier,
+               AX.ensureBrowserFrontmost() {
+                usleep(80_000)
+            }
+            let ok = Keys.command("r")
+            return Outcome(ok ? "Refreshed" : "Can't refresh here", ok)
+
+        case .previousTab:
+            guard AX.isTrustedLive() else { return permissionOutcome() }
+            if let hit = AX.selectPreviousTab() {
+                return Outcome(hit.message, true, anchor: hit.anchor)
+            }
+            if AX.ensureBrowserFrontmost() { usleep(90_000) }
+            let ok = Keys.previousTab()
+            return Outcome(ok ? "Previous tab" : "Can't switch tabs here", ok)
+
         case .switchTab(let next):
+            if AX.ensureBrowserFrontmost() { usleep(90_000) }
+            AX.recordActiveTabIfNeeded(force: true)
             let ok = next ? Keys.nextTab() : Keys.previousTab()
             return Outcome(ok ? (next ? "Next tab" : "Previous tab") : "Can't switch tabs here", ok)
 

@@ -25,6 +25,7 @@ final class HUD {
     private let label = NSTextField(labelWithString: "")
     private var hideWork: DispatchWorkItem?
     private var generation = 0
+    var isVisible: Bool { panel.isVisible }
 
     private let padH: CGFloat = 12
     private let padV: CGFloat = 6

@@ -8,6 +8,9 @@ final class Session {
 
     var listening = true
     var showGazeDot = true
+    var wakeWordOnly: Bool = UserDefaults.standard.bool(forKey: "june.speech.wakeWordOnly") {
+        didSet { UserDefaults.standard.set(wakeWordOnly, forKey: "june.speech.wakeWordOnly") }
+    }
     /// In-memory only. Nothing is ever written to disk.
     var lastHeard = ""
     var lastGaze: CGPoint?

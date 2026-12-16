@@ -64,8 +64,8 @@ enum AX {
     }
 
     /// Returns the element's center in normalized `[0..1, 0..1]` screen-down
-    /// coordinates for implicit background gaze calibration.
-    static func normalizedCenter(of el: AXUIElement) -> CGPoint? {
+    /// coordinates without clamping/rejecting elements scrolled off-screen.
+    private static func unclampedNormalizedCenter(of el: AXUIElement) -> CGPoint? {
         guard let posVal = attr(el, kAXPositionAttribute),
               let sizeVal = attr(el, kAXSizeAttribute),
               CFGetTypeID(posVal) == AXValueGetTypeID(),
@@ -82,8 +82,15 @@ enum AX {
         let screenTop = primary.frame.height - screen.frame.maxY
         let nx = (cx - screen.frame.minX) / screen.frame.width
         let ny = (cy - screenTop) / screen.frame.height
-        guard nx >= 0, nx <= 1, ny >= 0, ny <= 1 else { return nil }
         return CGPoint(x: nx, y: ny)
+    }
+
+    /// Returns the element's center in normalized `[0..1, 0..1]` screen-down
+    /// coordinates for implicit background gaze calibration.
+    static func normalizedCenter(of el: AXUIElement) -> CGPoint? {
+        guard let p = unclampedNormalizedCenter(of: el),
+              p.x >= 0, p.x <= 1, p.y >= 0, p.y <= 1 else { return nil }
+        return p
     }
 
     // MARK: - Focus
@@ -224,40 +231,131 @@ enum AX {
                 normalizedCenter(of: raw) ?? normalized)
     }
 
-    /// Finds an actionable button/link in the frontmost window whose label
-    /// matches `query` (e.g. "add to cart"), preferring the one closest to gaze.
-    static func pressButton(matching query: String, nearGaze normalized: CGPoint?) -> (message: String, anchor: CGPoint?)? {
-        guard let win = focusedWindow() else { return nil }
-        let needle = query.lowercased()
-        let candidates = walkElements(in: win, maxNodes: 260, maxDepth: 12) { el in
+    private static func findWebArea(in root: AXUIElement) -> AXUIElement? {
+        var queue: [(AXUIElement, Int)] = [(root, 0)]
+        var head = 0
+        while head < queue.count, head < 180 {
+            let (el, depth) = queue[head]
+            head += 1
             let r = role(el) ?? ""
-            guard r == "AXButton" || r == "AXLink" || supportsAction(el, kAXPressAction as String) else {
-                return false
+            if r == "AXWebArea" { return el }
+            if r == "AXTabGroup" || r == "AXToolbar" || r == "AXMenuBar" || r == "AXMenu" {
+                continue
             }
-            let label = (title(el) + " " + (string(el, kAXValueAttribute) ?? "")).lowercased()
-            return label.contains(needle)
-        }
-        guard !candidates.isEmpty else { return nil }
-
-        let chosen: AXUIElement
-        if let g = normalized {
-            chosen = candidates.min { a, b in
-                let ca = normalizedCenter(of: a) ?? CGPoint(x: 0.5, y: 0.5)
-                let cb = normalizedCenter(of: b) ?? CGPoint(x: 0.5, y: 0.5)
-                return hypot(ca.x - g.x, ca.y - g.y) < hypot(cb.x - g.x, cb.y - g.y)
-            } ?? candidates[0]
-        } else {
-            chosen = candidates[0]
-        }
-        let anchor = normalizedCenter(of: chosen)
-        let label = title(chosen)
-        if press(chosen) {
-            return (label.isEmpty ? "Pressed \(query)" : "Pressed \(label)", anchor)
-        }
-        if let anchor {
-            return click(atGaze: anchor, right: false)
+            guard depth < 14 else { continue }
+            for child in children(el) {
+                queue.append((child, depth + 1))
+            }
         }
         return nil
+    }
+
+    /// Finds the active page's primary search box (YouTube, Amazon, etc.),
+    /// focuses it (scrolling it into view if needed), pastes `query`, and submits Enter.
+    static func searchInActivePage(_ query: String) -> (message: String, anchor: CGPoint?)? {
+        if ensureBrowserFrontmost() { usleep(90_000) }
+        let win: AXUIElement? = {
+            if let browser = runningBrowser() {
+                let axApp = appElement(browser.processIdentifier)
+                if let fw = element(attr(axApp, kAXFocusedWindowAttribute)) { return fw }
+                if let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement] {
+                    return wins.first { (attr($0, kAXMinimizedAttribute) as? Bool) != true } ?? wins.first
+                }
+            }
+            return focusedWindow()
+        }()
+        guard let win else { return nil }
+        let webArea = findWebArea(in: win)
+
+        func bestWebSearchField(in root: AXUIElement) -> AXUIElement? {
+            let fields = findEditableFields(in: root, maxNodes: 1400, maxDepth: 32, allowOffscreen: true)
+            guard !fields.isEmpty else { return nil }
+            let scored = fields.map { ($0, scoreSearchField($0)) }
+                .sorted { $0.1 > $1.1 }
+            return scored.first?.0
+        }
+
+        var targetField: AXUIElement?
+        if let webArea {
+            targetField = bestWebSearchField(in: webArea)
+            if targetField == nil && children(webArea).isEmpty {
+                // Chromium initializes web accessibility asynchronously on first query.
+                usleep(120_000)
+                targetField = bestWebSearchField(in: webArea)
+            }
+            if targetField == nil {
+                // Responsive sites sometimes hide search behind a header search button.
+                let buttons = walkElements(in: webArea, maxNodes: 400, maxDepth: 16) { el in
+                    let r = role(el) ?? ""
+                    guard r == "AXButton" || r == "AXLink" else { return false }
+                    guard let c = normalizedCenter(of: el), c.y < 0.25 else { return false }
+                    let text = (title(el) + " " + (string(el, kAXHelpAttribute) ?? "")).lowercased()
+                    return text.contains("search")
+                }
+                if let btn = buttons.first, press(btn) {
+                    usleep(140_000)
+                    targetField = bestWebSearchField(in: webArea)
+                }
+            }
+        }
+        if targetField == nil {
+            let fallbackFields = findEditableFields(in: win, maxNodes: 350, maxDepth: 14, allowOffscreen: false)
+            targetField = fallbackFields.max { scoreSearchField($0) < scoreSearchField($1) }
+        }
+        if let field = targetField, activateSearchField(field) {
+            let anchor = normalizedCenter(of: field)
+            usleep(60_000)
+            Keys.selectAll()
+            usleep(25_000)
+            guard Keys.pasteText(query) else { return nil }
+            usleep(45_000)
+            Keys.returnKey()
+            return ("Searched \u{201C}\(query)\u{201D}", anchor)
+        }
+
+        // YouTube fallback: `/` focuses the search bar from any scroll position.
+        if let webArea,
+           let url = string(webArea, "AXURL")?.lowercased(),
+           url.contains("youtube.com") {
+            _ = Keys.post(44)
+            usleep(100_000)
+            Keys.selectAll()
+            usleep(25_000)
+            guard Keys.pasteText(query) else { return nil }
+            usleep(45_000)
+            Keys.returnKey()
+            return ("Searched \u{201C}\(query)\u{201D}", nil)
+        }
+        return nil
+    }
+
+    private static func scoreSearchField(_ el: AXUIElement) -> Double {
+        let r = role(el) ?? ""
+        let sr = string(el, kAXSubroleAttribute) ?? ""
+        let label = (
+            title(el) + " "
+            + (string(el, kAXPlaceholderValueAttribute) ?? "") + " "
+            + (string(el, kAXHelpAttribute) ?? "") + " "
+            + (string(el, "AXIdentifier") ?? "")
+        ).lowercased()
+        var score = 0.0
+        if r == "AXSearchField" || sr == "AXSearchField" || label.contains("search") || label.contains("query") {
+            score += 1500
+        } else if label.contains("find") || label.contains("ask") {
+            score += 900
+        }
+        if r == "AXTextField" || r == "AXComboBox" { score += 250 }
+        if let c = unclampedNormalizedCenter(of: el) {
+            if c.y >= 0.03 && c.y <= 0.45 {
+                score += 300 + (1.0 - Double(c.y)) * 220
+            } else if c.y < 0.03 {
+                // Scrolled above viewport (e.g. Amazon header when scrolled down).
+                score += 180
+            } else {
+                score -= 400
+            }
+        }
+        return score
     }
 
     /// Focuses the editable field under gaze, or otherwise the primary search /
@@ -279,9 +377,7 @@ enum AX {
         }
 
         guard let win = focusedWindow() else { return false }
-        let webArea = walkElements(in: win, maxNodes: 150, maxDepth: 14) {
-            role($0) == "AXWebArea"
-        }.first
+        let webArea = findWebArea(in: win)
         let searchRoot = webArea ?? win
         var fields = findEditableFields(in: searchRoot, maxNodes: 800, maxDepth: 28)
         if fields.isEmpty, webArea != nil {
@@ -297,17 +393,26 @@ enum AX {
 
     private static func findEditableFields(in root: AXUIElement,
                                            maxNodes: Int,
-                                           maxDepth: Int) -> [AXUIElement] {
+                                           maxDepth: Int,
+                                           allowOffscreen: Bool = false) -> [AXUIElement] {
         let editableRoles: Set<String> = [
             "AXTextField", "AXSearchField", "AXComboBox", "AXTextArea"
         ]
         return walkElements(in: root, maxNodes: maxNodes, maxDepth: maxDepth) { el in
-            guard editableRoles.contains(role(el) ?? "") else { return false }
+            let r = role(el) ?? ""
+            let sr = string(el, kAXSubroleAttribute) ?? ""
+            guard editableRoles.contains(r) || sr == "AXSearchField" else { return false }
             guard let sizeVal = attr(el, kAXSizeAttribute),
                   CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return false }
             var size = CGSize.zero
             guard AXValueGetValue(sizeVal as! AXValue, .cgSize, &size),
                   size.width >= 40, size.height >= 16 else { return false }
+            if allowOffscreen {
+                // Keep horizontally-on-page inputs even when scrolled vertically off-screen,
+                // while filtering out off-canvas hidden drawers (nx < 0 or nx > 1).
+                guard let center = unclampedNormalizedCenter(of: el) else { return false }
+                return center.x >= 0 && center.x <= 1
+            }
             guard let center = normalizedCenter(of: el) else { return false }
             return center.y >= 0.03 && center.y <= 0.95
         }
@@ -327,6 +432,20 @@ enum AX {
             }
         }
         return score
+    }
+
+    private static func activateSearchField(_ el: AXUIElement) -> Bool {
+        let initial = unclampedNormalizedCenter(of: el)
+        if initial == nil || initial!.y < 0.11 || initial!.y > 0.95 {
+            _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+            usleep(140_000)
+        }
+        _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if let center = normalizedCenter(of: el), center.y >= 0.11 && center.y <= 0.96 {
+            _ = click(atGaze: center, right: false)
+            return true
+        }
+        return press(el) || (attr(el, kAXFocusedAttribute) as? Bool) == true
     }
 
     private static func activateField(_ el: AXUIElement) -> Bool {
@@ -616,7 +735,155 @@ enum AX {
         return ("Closed \(clean.trimmingCharacters(in: .whitespaces))", anchor)
     }
 
+    private static let browserNames: Set<String> = [
+        "Brave Browser", "Safari", "Google Chrome", "Arc", "Firefox",
+        "Microsoft Edge", "Chromium", "Opera", "Vivaldi"
+    ]
+    private static let tabLock = NSLock()
+    private static var currentTabRef: (pid: pid_t, url: String, title: String)?
+    private static var previousTabRef: (pid: pid_t, url: String, title: String)?
+    private static var lastTabSampleAt: TimeInterval = 0
+    private static var isSamplingTab = false
+
+    static func runningBrowser() -> NSRunningApplication? {
+        if let front = frontApp(), browserNames.contains(front.localizedName ?? "") {
+            return front
+        }
+        let browsers = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && browserNames.contains($0.localizedName ?? "")
+        }
+        return browsers.first(where: { !$0.isHidden }) ?? browsers.first
+    }
+
+    @discardableResult
+    static func ensureBrowserFrontmost() -> Bool {
+        if let front = frontApp(), browserNames.contains(front.localizedName ?? "") {
+            return false
+        }
+        guard let browser = runningBrowser() else { return false }
+        if browser.isHidden { browser.unhide() }
+        _ = AXUIElementSetAttributeValue(appElement(browser.processIdentifier),
+                                         kAXFrontmostAttribute as CFString,
+                                         kCFBooleanTrue)
+        browser.activate()
+        raiseApp(pid: browser.processIdentifier)
+        let deadline = Date().addingTimeInterval(0.25)
+        while Date() < deadline {
+            if frontApp()?.processIdentifier == browser.processIdentifier { return true }
+            usleep(15_000)
+        }
+        if let url = browser.bundleURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
+            let fallbackDeadline = Date().addingTimeInterval(0.35)
+            while Date() < fallbackDeadline {
+                if frontApp()?.processIdentifier == browser.processIdentifier { break }
+                usleep(15_000)
+            }
+        }
+        return true
+    }
+
+    static func openNewTabInBrowser() -> Bool {
+        guard let browser = runningBrowser() else { return false }
+        _ = ensureBrowserFrontmost()
+        guard let front = frontApp(), browserNames.contains(front.localizedName ?? "") else {
+            // Try File -> New Tab directly on the browser's AX menu bar if focus hasn't settled.
+            let bars = menuBarItems(pid: browser.processIdentifier)
+            for bar in bars where title(bar).lowercased() == "file" {
+                if press(bar) {
+                    usleep(60_000)
+                    if let newTabItem = items(inMenuOf: bar).first(where: { title($0).lowercased() == "new tab" }) {
+                        return press(newTabItem)
+                    }
+                    Keys.escape()
+                }
+            }
+            return false
+        }
+        recordActiveTabIfNeeded(force: true)
+        return Keys.command("t")
+    }
+
+    static func recordActiveTabIfNeeded(force: Bool = false) {
+        let now = Date().timeIntervalSinceReferenceDate
+        tabLock.lock()
+        let skip = (!force && now - lastTabSampleAt < 1.0) || isSamplingTab
+        if !skip {
+            isSamplingTab = true
+            lastTabSampleAt = now
+        }
+        tabLock.unlock()
+        guard !skip else { return }
+        defer {
+            tabLock.lock()
+            isSamplingTab = false
+            tabLock.unlock()
+        }
+        guard let front = frontApp(), browserNames.contains(front.localizedName ?? ""),
+              let win = element(attr(appElement(front.processIdentifier), kAXFocusedWindowAttribute)),
+              let selected = tabs(of: win).first(where: isSelected) else {
+            return
+        }
+        let url = tabURL(selected)
+        let t = tabTitle(selected)
+        guard !url.isEmpty || !t.isEmpty else { return }
+        let next = (pid: front.processIdentifier, url: url, title: t)
+        tabLock.lock()
+        if let cur = currentTabRef {
+            if !(cur.pid == next.pid && cur.url == next.url && cur.title == next.title) {
+                previousTabRef = cur
+                currentTabRef = next
+            }
+        } else {
+            currentTabRef = next
+        }
+        tabLock.unlock()
+    }
+
+    static func selectPreviousTab() -> (message: String, anchor: CGPoint?)? {
+        recordActiveTabIfNeeded(force: true)
+        tabLock.lock()
+        let targetRef = previousTabRef
+        tabLock.unlock()
+        guard let targetRef else { return nil }
+        let candidateApps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && browserNames.contains($0.localizedName ?? "")
+        }
+        for app in candidateApps where app.processIdentifier == targetRef.pid {
+            let axApp = appElement(app.processIdentifier)
+            guard let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement] else { continue }
+            for win in wins {
+                let all = tabs(of: win)
+                let match = all.first { tab in
+                    guard !isSelected(tab) else { return false }
+                    if !targetRef.url.isEmpty && tabURL(tab) == targetRef.url { return true }
+                    return !targetRef.title.isEmpty && tabTitle(tab) == targetRef.title
+                }
+                if let match {
+                    let anchor = normalizedCenter(of: match)
+                    if frontApp()?.processIdentifier != app.processIdentifier {
+                        if app.isHidden { app.unhide() }
+                        app.activate()
+                        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                    }
+                    _ = press(match)
+                    tabLock.lock()
+                    let prev = currentTabRef
+                    currentTabRef = targetRef
+                    previousTabRef = prev
+                    tabLock.unlock()
+                    let clean = targetRef.title.split(separator: "\u{2014}").first.map(String.init) ?? targetRef.title
+                    return ("Switched to \(clean.trimmingCharacters(in: .whitespaces))", anchor)
+                }
+            }
+        }
+        return nil
+    }
+
     static func selectTab(matching query: String) -> (message: String, anchor: CGPoint?)? {
+        recordActiveTabIfNeeded(force: true)
         func bestTab(in win: AXUIElement) -> (AXUIElement, String, Int)? {
             let all = tabs(of: win)
             guard !all.isEmpty else { return nil }
@@ -630,25 +897,39 @@ enum AX {
         }
 
         if let win = focusedWindow(), let hit = bestTab(in: win) {
+            let pid = frontApp()?.processIdentifier ?? 0
+            let nextRef = (pid: pid, url: tabURL(hit.0), title: hit.1)
             let anchor = normalizedCenter(of: hit.0)
             _ = press(hit.0)
+            tabLock.lock()
+            if let cur = currentTabRef, !(cur.pid == nextRef.pid && cur.url == nextRef.url && cur.title == nextRef.title) {
+                previousTabRef = cur
+            }
+            currentTabRef = nextRef
+            tabLock.unlock()
             let clean = hit.1.split(separator: "\u{2014}").first.map(String.init) ?? hit.1
             return ("Switched to \(clean.trimmingCharacters(in: .whitespaces))", anchor)
         }
 
         // Also check running browsers if another app is currently frontmost.
-        let browsers = ["Brave Browser", "Safari", "Google Chrome", "Arc", "Firefox", "Microsoft Edge"]
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
             let name = app.localizedName ?? ""
-            guard browsers.contains(name) else { continue }
+            guard browserNames.contains(name) else { continue }
             let axApp = appElement(app.processIdentifier)
             guard let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement] else { continue }
             for win in wins {
                 if let hit = bestTab(in: win) {
+                    let nextRef = (pid: app.processIdentifier, url: tabURL(hit.0), title: hit.1)
                     let anchor = normalizedCenter(of: hit.0)
                     app.activate()
                     AXUIElementPerformAction(win, kAXRaiseAction as CFString)
                     _ = press(hit.0)
+                    tabLock.lock()
+                    if let cur = currentTabRef, !(cur.pid == nextRef.pid && cur.url == nextRef.url && cur.title == nextRef.title) {
+                        previousTabRef = cur
+                    }
+                    currentTabRef = nextRef
+                    tabLock.unlock()
                     let clean = hit.1.split(separator: "\u{2014}").first.map(String.init) ?? hit.1
                     return ("Switched to \(clean.trimmingCharacters(in: .whitespaces))", anchor)
                 }
@@ -712,6 +993,21 @@ enum AX {
 /// Synthetic keyboard events. Used only where there is no AX action.
 enum Keys {
     @discardableResult
+    static func pasteText(_ text: String) -> Bool {
+        let pb = NSPasteboard.general
+        let previous = pb.string(forType: .string)
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        let ok = command("v")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            guard pb.string(forType: .string) == text else { return }
+            pb.clearContents()
+            if let previous { pb.setString(previous, forType: .string) }
+        }
+        return ok
+    }
+
+    @discardableResult
     static func command(_ letter: String, shift: Bool = false) -> Bool {
         guard let code = keyCode(for: letter) else { return false }
         var flags: CGEventFlags = .maskCommand
@@ -774,6 +1070,7 @@ enum Keys {
     static func keyCode(for letter: String) -> CGKeyCode? {
         switch letter.lowercased() {
         case "a": return 0
+        case "r": return 15
         case "w": return 13
         case "q": return 12
         case "z": return 6

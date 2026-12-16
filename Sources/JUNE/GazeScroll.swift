@@ -43,7 +43,10 @@ final class GazeEdgeScroller {
     /// Pure edge classifier in top-left normalized `[0..1, 0..1]` gaze space,
     /// anchored to the browser window bounds (bottom of browser, the Dock
     /// strip below it, top near the address bar, left and right edges).
-    static func edge(for p: CGPoint, bounds: CGRect = defaultBounds, current: Edge? = nil) -> Edge? {
+    static func edge(for p: CGPoint,
+                     bounds: CGRect = defaultBounds,
+                     current: Edge? = nil,
+                     hudVisible: Bool = true) -> Edge? {
         let dockY: CGFloat = (current == .down) ? 0.86 : 0.88
         let downY: CGFloat = min(bounds.maxY - (current == .down ? 0.17 : 0.14), dockY)
         let upY: CGFloat   = bounds.minY + (current == .up ? 0.17 : 0.14)
@@ -51,8 +54,8 @@ final class GazeEdgeScroller {
         let rightX: CGFloat = bounds.maxX - (current == .right ? 0.095 : 0.07)
 
         if p.y >= downY { return .down }
-        // Exclude only the small top-center HUD pill strip so notifications don't scroll.
-        if p.y <= upY, !(p.x > 0.32 && p.x < 0.68 && p.y < 0.045) { return .up }
+        // Exclude the top-center HUD strip only while a notification toast is on screen.
+        if p.y <= upY, (!hudVisible || !(p.x > 0.32 && p.x < 0.68 && p.y < 0.045)) { return .up }
         if p.x <= leftX { return .left }
         if p.x >= rightX { return .right }
         return nil
@@ -93,6 +96,7 @@ final class GazeEdgeScroller {
                   found: Bool,
                   active: Bool,
                   bounds: CGRect = defaultBounds,
+                  hudVisible: Bool = true,
                   at t: TimeInterval) -> Edge? {
         guard enabled, active else {
             currentEdge = nil
@@ -112,7 +116,7 @@ final class GazeEdgeScroller {
             return nil
         }
         lastSeenAt = t
-        guard let edge = Self.edge(for: point, bounds: bounds, current: currentEdge) else {
+        guard let edge = Self.edge(for: point, bounds: bounds, current: currentEdge, hudVisible: hudVisible) else {
             currentEdge = nil
             enteredAt = 0
             return nil
@@ -125,9 +129,13 @@ final class GazeEdgeScroller {
         return (t - enteredAt >= Self.dwellSeconds) ? edge : nil
     }
 
-    func feed(point: CGPoint?, found: Bool, active: Bool, at t: TimeInterval = Date().timeIntervalSinceReferenceDate) {
+    func feed(point: CGPoint?,
+              found: Bool,
+              active: Bool,
+              hudVisible: Bool = false,
+              at t: TimeInterval = Date().timeIntervalSinceReferenceDate) {
         let bounds = activeWindowBounds(at: t)
-        let target = evaluate(point: point, found: found, active: active, bounds: bounds, at: t)
+        let target = evaluate(point: point, found: found, active: active, bounds: bounds, hudVisible: hudVisible, at: t)
         if let target {
             ensureCursorInFrontWindow(win: cachedWindowFrame)
             if target == scrollingEdge { return }
@@ -140,15 +148,19 @@ final class GazeEdgeScroller {
     }
 
     /// macOS WindowServer routes scroll-wheel CGEvents to whichever window is
-    /// under the mouse pointer. If the cursor is sitting up at the menu bar or
-    /// over the Dock, move it inside the frontmost window so scrolling lands
-    /// inside the active browser/app.
+    /// under the mouse pointer. Keep the pointer inside the web/content region
+    /// (clear of the browser tab/URL chrome above `minY + 115` and the Dock
+    /// below) so top-edge/menu-bar gaze scrolls the page reliably.
     private func ensureCursorInFrontWindow(win: CGRect?) {
         guard let win = win ?? AX.frontWindowFrame(),
               let primary = NSScreen.screens.first else { return }
         let mouseAppKit = NSEvent.mouseLocation
         let mouseCG = CGPoint(x: mouseAppKit.x, y: primary.frame.height - mouseAppKit.y)
-        let safe = win.insetBy(dx: 24, dy: 48)
+        let topChrome: CGFloat = min(115, win.height * 0.25)
+        let safe = CGRect(x: win.minX + 24,
+                          y: win.minY + topChrome,
+                          width: max(0, win.width - 48),
+                          height: max(0, win.height - topChrome - 36))
         guard safe.width > 0, safe.height > 0, !safe.contains(mouseCG) else { return }
         CGWarpMouseCursorPosition(CGPoint(x: win.midX, y: win.midY))
     }

@@ -3,7 +3,7 @@ import Foundation
 enum Intent {
     case openApp(String)
     case openAtGaze
-    case addToCartAtGaze
+    case search(String)
     case pressAtGaze
     case clickAtGaze
     case rightClickAtGaze
@@ -21,6 +21,8 @@ enum Intent {
     case adjust(Double)
     case mute(Bool)
     case newTab
+    case refreshTab
+    case previousTab
     case switchTab(Bool)
     case switchToTab(String)
     case undo
@@ -34,15 +36,31 @@ enum Intent {
 enum Grammar {
 
     static let verbs: Set<String> = [
-        "open", "launch", "start", "bring", "focus", "activate", "go", "back", "forward", "play", "add",
+        "open", "launch", "start", "bring", "focus", "activate", "go", "back", "forward", "play",
+        "search",
         "quit", "close", "end", "click", "show", "hide",
         "minimise", "minimize",
         "brighter", "darker", "dim", "louder", "quieter", "softer", "mute", "unmute",
         "increase", "raise", "boost", "reduce", "decrease", "lower",
         "new", "next", "previous", "switch",
         "stop", "undo", "lock", "recenter", "recentre", "recalibrate", "calibrate",
+        "refresh", "reload",
         "volume", "brightness", "turn", "more", "less"
     ]
+
+    /// True when the raw utterance explicitly addresses JUNE ("Hey JUNE ...", "JUNE ...").
+    static func hasWakeWord(_ raw: String) -> Bool {
+        var s = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        while let first = s.first, ",.!? ".contains(first) { s.removeFirst() }
+        for wake in ["hey june", "hi june", "ok june", "okay june", "june"] {
+            if s == wake { return true }
+            if s.hasPrefix(wake), let next = s.dropFirst(wake.count).first,
+               " ,.!?:;".contains(next) {
+                return true
+            }
+        }
+        return false
+    }
 
     /// Lower-cased, wake-word & polite filler stripped, punctuation removed.
     static func normalize(_ raw: String) -> String {
@@ -123,6 +141,7 @@ enum Grammar {
 
         let bareVerbs: Set<String> = [
             "open", "launch", "start", "bring", "focus", "activate", "go", "quit", "close", "end",
+            "search",
             "left", "right", "show", "minimize", "minimise", "switch", "increase",
             "reduce", "decrease", "lower", "raise", "turn", "can", "could", "please"
         ]
@@ -179,15 +198,19 @@ enum Grammar {
             || s.hasPrefix("left mouse click ") || s.hasPrefix("mouse click ") {
             return .clickAtGaze
         }
-        if s == "add to cart" || s == "add this to cart" || s == "add it to cart"
-            || s == "add to bag" || s == "add this to bag" {
-            return .addToCartAtGaze
-        }
-        if s == "go back" || s == "back" || s == "previous page" || s == "page back" {
+        if ["go back", "back", "previous page", "page back", "last page",
+            "go to previous page", "go to the previous page", "go previous page",
+            "go back a page", "go back one page", "go back to previous page",
+            "go back to the previous page"].contains(s) {
             return .history(forward: false)
         }
-        if s == "go forward" || s == "forward" || s == "next page" || s == "page forward" {
+        if ["go forward", "forward", "next page", "page forward",
+            "go to next page", "go to the next page", "go next page",
+            "go forward a page"].contains(s) {
             return .history(forward: true)
+        }
+        if ["previous tab", "the previous tab", "last tab", "the last tab"].contains(s) {
+            return .previousTab
         }
         if s == "left tab" || s == "the left tab" || s == "tab on the left" || s == "tab on left" {
             return .switchTab(false)
@@ -206,11 +229,12 @@ enum Grammar {
                 rawTarget = String(rawTarget.dropFirst(3))
             }
             if first == "open" || first == "launch" {
-                if s.hasSuffix(" tab") || s.contains("new tab") {
+                if s.hasSuffix(" tab") || s.contains("new tab") || s.contains("new tap") {
                     if let name = tabName(Array(words.dropFirst())) {
                         if name == "left" { return .switchTab(false) }
                         if name == "right" { return .switchTab(true) }
-                        if !["new", "blank", "another", "empty"].contains(name) {
+                        if ["previous", "last", "back"].contains(name) { return .previousTab }
+                        if !["new", "new tap", "blank", "another", "empty"].contains(name) {
                             return .switchToTab(name)
                         }
                     }
@@ -234,14 +258,25 @@ enum Grammar {
             }
             return nil
 
+        case "search":
+            if let q = extractSearchQuery(from: raw) { return .search(q) }
+            return nil
+
         case "go":
             let rawTarget = rest(1)
-            if rawTarget == "back" { return .history(forward: false) }
-            if rawTarget == "forward" { return .history(forward: true) }
+            if rawTarget == "back" || rawTarget.hasPrefix("back ") { return .history(forward: false) }
+            if rawTarget == "forward" || rawTarget.hasPrefix("forward ") { return .history(forward: true) }
             let trimmed = rawTarget.hasPrefix("to ") ? String(rawTarget.dropFirst(3)) : rawTarget
+            if ["previous page", "the previous page", "last page", "the last page"].contains(trimmed) {
+                return .history(forward: false)
+            }
+            if ["next page", "the next page"].contains(trimmed) {
+                return .history(forward: true)
+            }
             if trimmed.hasSuffix(" tab"), let name = tabName(Array(words.dropFirst(rawTarget.hasPrefix("to ") ? 2 : 1))) {
                 if name == "left" { return .switchTab(false) }
                 if name == "right" { return .switchTab(true) }
+                if ["previous", "last", "back"].contains(name) { return .previousTab }
                 return .switchToTab(name)
             }
             let target = cleanTarget(trimmed)
@@ -377,17 +412,28 @@ enum Grammar {
             if rest(1).contains("tab") { return .newTab }
             return nil
 
+        case "refresh", "reload":
+            let r = cleanTarget(rest(1))
+            if r.isEmpty || ["tab", "page", "this", "this tab", "this page",
+                             "current tab", "current page", "screen", "window", "browser"].contains(r) {
+                return .refreshTab
+            }
+            return nil
+
         case "next":
             if rest(1).contains("tab") { return .switchTab(true) }
             return nil
 
         case "previous", "last":
-            if rest(1).contains("tab") { return .switchTab(false) }
+            let r = rest(1)
+            if r.contains("tab") { return .previousTab }
+            if r.contains("page") { return .history(forward: false) }
             return nil
 
         case "switch":
             let r = rest(1)
-            if r.contains("previous") || r.contains("back") || r.contains("left") { return .switchTab(false) }
+            if r.contains("previous") || r.contains("back") || r.contains("last") { return .previousTab }
+            if r.contains("left") { return .switchTab(false) }
             if r == "tab" || r == "tabs" || r == "next tab" || r == "to next tab" || r.contains("right") {
                 return .switchTab(true)
             }
@@ -449,6 +495,44 @@ enum Grammar {
     }
 
     // MARK: - Helpers
+
+    private static func extractSearchQuery(from raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = s.last, ".!?,".contains(last) { s.removeLast() }
+        let lowerPrefixStrips = ["hey june", "hi june", "ok june", "okay june", "june"]
+        for p in lowerPrefixStrips where s.lowercased().hasPrefix(p) {
+            let after = s.dropFirst(p.count)
+            if after.isEmpty || ",. ".contains(after.first!) {
+                s = String(after).trimmingCharacters(in: CharacterSet(charactersIn: " ,."))
+                break
+            }
+        }
+        let leadIns = [
+            "can you ", "could you ", "would you ", "will you ",
+            "please ", "just ", "go ahead and ", "go ahead ", "now "
+        ]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for prefix in leadIns where s.lowercased().hasPrefix(prefix) {
+                s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                stripped = true
+                break
+            }
+        }
+        guard s.lowercased().hasPrefix("search") else { return nil }
+        let afterSearch = s.dropFirst(6)
+        guard let firstChar = afterSearch.first, " ,.:-".contains(firstChar) else { return nil }
+        var q = String(afterSearch).trimmingCharacters(in: CharacterSet(charactersIn: " ,.:-"))
+        for prep in ["for ", "about "] where q.lowercased().hasPrefix(prep) {
+            q = String(q.dropFirst(prep.count)).trimmingCharacters(in: .whitespaces)
+            break
+        }
+        for tail in [" please", " for me", " right now"] where q.lowercased().hasSuffix(tail) {
+            q = String(q.dropLast(tail.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return q.isEmpty ? nil : q
+    }
 
     private static func tabName(_ words: [String]) -> String? {
         var parts = words

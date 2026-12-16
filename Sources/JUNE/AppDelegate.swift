@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             guard let self, self.state.running, self.session.listening else { return }
             self.session.edgeScroller.invalidateWindowCache()
+            AX.recordActiveTabIfNeeded()
             self.session.speech.refreshContext(self.session.actions.installedNames())
         }
         showSetup()
@@ -102,7 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.running = true
         session.listening = true
         session.speech.contextualStrings = session.actions.installedNames()
-            + ["click", "left click", "right click", "recalibrate"]
+            + ["click", "left click", "right click", "recalibrate", "refresh",
+               "open a new tab", "go back", "open the previous tab", "search"]
+        AX.recordActiveTabIfNeeded(force: true)
         session.speech.start()
         if !cameraPreviewDismissed {
             ensureCameraPreviewVisible()
@@ -172,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.session.edgeScroller.feed(point: validNow ?? self.session.lastGaze,
                                            found: found && GazeModelStore.exists,
                                            active: true,
+                                           hudVisible: self.session.hud.isVisible,
                                            at: now.timeIntervalSinceReferenceDate)
             if self.session.showGazeDot && GazeModelStore.exists, let dotPoint = self.session.lastGaze {
                 self.session.gazeDot.move(to: dotPoint)
@@ -179,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.session.gazeDot.hide()
             }
             self.cameraPreview?.setGaze(point, found: found)
+            DispatchQueue.global(qos: .utility).async {
+                AX.recordActiveTabIfNeeded()
+            }
         }
 
         session.gaze.onCounters = { [weak self] _, eyes, total in
@@ -300,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
             }
+            if self.session.wakeWordOnly && !Grammar.hasWakeWord(text) { return }
             self.session.lastHeard = text
             self.session.hud.live(text)
             self.scheduleEarlyActIfReady(text, at: now)
@@ -343,8 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func canActEarly(_ intent: Intent) -> Bool {
         switch intent {
-        case .openApp(let name): return session.actions.strongAppMatch(name)
-        case .mute, .undo, .newTab, .switchTab: return true
+        case .mute, .undo: return true
         default: return false
         }
     }
@@ -354,6 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func route(_ raw: String, firstPartial: Date?, speechEnd: Date) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, session.listening else { return }
+        if session.wakeWordOnly && !Grammar.hasWakeWord(text) { return }
         session.lastHeard = text
 
         let normalized = Grammar.normalize(text)
@@ -381,7 +389,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let words = normalized.split(separator: " ").count
         let woke = text.lowercased().contains("june")
-        guard woke || words <= 9 else {
+        let isSearch: Bool = { if case .search = intent { return true }; return false }()
+        guard woke || isSearch || words <= 9 else {
             session.say("That sounded like a sentence, not a command", style: .warn, hold: 2.0)
             return
         }
@@ -543,6 +552,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             listen.target = self
             menu.addItem(listen)
 
+            let wakeItem = NSMenuItem(title: "Require \u{201C}JUNE\u{201D} Wake Word",
+                                      action: #selector(toggleWakeWordOnly), keyEquivalent: "")
+            wakeItem.target = self
+            wakeItem.state = session.wakeWordOnly ? .on : .off
+            menu.addItem(wakeItem)
+
             if state.camera == .granted, GazeModelStore.exists {
                 let gazeItem = NSMenuItem(title: "Show Gaze Dot",
                                           action: #selector(toggleGazeDot), keyEquivalent: "g")
@@ -683,6 +698,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cameraPreview = panel
         }
         cameraPreview?.showPanel()
+    }
+
+    @objc private func toggleWakeWordOnly() {
+        session.wakeWordOnly.toggle()
+        session.say(session.wakeWordOnly
+                    ? "Wake word on \u{2014} say \u{201C}JUNE\u{201D} before commands"
+                    : "Wake word off \u{2014} direct commands active",
+                    style: .info, hold: 2.2)
+        updateStatusItem()
     }
 
     @objc private func toggleCameraPreview() {

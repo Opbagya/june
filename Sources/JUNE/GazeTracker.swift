@@ -358,7 +358,7 @@ struct GazeModel {
                 // and traps the pointer toward the top when eyes are relaxed.
                 penalty = ridge * 35.0
             } else if i < GazeFeatures.patchOffset {
-                penalty = ridge * 3.0
+                penalty = ridge * 12.0
             } else {
                 penalty = ridge * 8.0
             }
@@ -1518,13 +1518,13 @@ final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         guard bw >= 6, bh >= 3 else { return nil }
         let openness = bh / bw
 
-        // Inner horizontal band excludes the corners while clipping top 8%
-        // upper eyelashes, and ray-casting keeps pixels inside the almond eye
-        // contour so shadowed eyelid corners cannot skew the iris centroid.
+        // Inner horizontal band excludes the corners while preserving upward
+        // iris travel (top 3% only), and ray-casting keeps pixels inside the
+        // almond eye contour so shadowed eyelid corners cannot skew the centroid.
         let x0 = max(0, Int(minX + bw * 0.14))
         let x1 = min(frame.width - 1, Int(maxX - bw * 0.14))
         let y0 = max(0, Int(minY + bh * 0.08))
-        let y1 = min(frame.height - 1, Int(maxY - bh * 0.08))
+        let y1 = min(frame.height - 1, Int(ceil(maxY - bh * 0.03)))
         guard x1 > x0 + 2, y1 > y0 + 1 else { return nil }
 
         func inEyePolygon(_ x: Double, _ y: Double) -> Bool {

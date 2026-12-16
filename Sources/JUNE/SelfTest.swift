@@ -66,7 +66,9 @@ enum SelfTest {
         check("dangling partial waits for completion", Grammar.isLikelyIncomplete("close the"))
         check("complete tab close is not incomplete", !Grammar.isLikelyIncomplete("close the current tab"))
         expectIntent("new tab") { if case .newTab = $0 { return true }; return false }
+        expectIntent("open new tab") { if case .newTab = $0 { return true }; return false }
         expectIntent("open a new tab") { if case .newTab = $0 { return true }; return false }
+        expectIntent("open new tap") { if case .newTab = $0 { return true }; return false }
         expectIntent("open the whatsapp tab") {
             if case .switchToTab(let name) = $0 { return name == "whatsapp" }
             return false
@@ -80,7 +82,7 @@ enum SelfTest {
             return false
         }
         expectIntent("next tab") { if case .switchTab(true) = $0 { return true }; return false }
-        expectIntent("previous tab") { if case .switchTab(false) = $0 { return true }; return false }
+        expectIntent("previous tab") { if case .previousTab = $0 { return true }; return false }
 
         expectIntent("brighter") {
             if case .brightnessBy(let d) = $0 { return abs(d - 0.05) < 0.001 }
@@ -201,11 +203,15 @@ enum SelfTest {
             if case .openAtGaze = $0 { return true }
             return false
         }
-        expectIntent("add this to cart") {
-            if case .addToCartAtGaze = $0 { return true }
+        expectIntent("go back") {
+            if case .history(false) = $0 { return true }
             return false
         }
-        expectIntent("go back") {
+        expectIntent("go to the previous page") {
+            if case .history(false) = $0 { return true }
+            return false
+        }
+        expectIntent("go back to previous page") {
             if case .history(false) = $0 { return true }
             return false
         }
@@ -217,6 +223,30 @@ enum SelfTest {
             if case .switchTab(true) = $0 { return true }
             return false
         }
+        expectIntent("open a new tab") {
+            if case .newTab = $0 { return true }
+            return false
+        }
+        expectIntent("open the previous tab") {
+            if case .previousTab = $0 { return true }
+            return false
+        }
+        expectIntent("search Justin Bieber songs") {
+            if case .search(let q) = $0 { return q == "Justin Bieber songs" }
+            return false
+        }
+        expectIntent("search for iPhone") {
+            if case .search(let q) = $0 { return q == "iPhone" }
+            return false
+        }
+        expectIntent("search, iPhone 16") {
+            if case .search(let q) = $0 { return q == "iPhone 16" }
+            return false
+        }
+        check("bare search waits for query", Grammar.isLikelyIncomplete("search"))
+        check("wake word detector matches Hey JUNE", Grammar.hasWakeWord("Hey JUNE, click it"))
+        check("wake word detector matches JUNE prefix", Grammar.hasWakeWord("June refresh"))
+        check("wake word detector ignores video dialogue", !Grammar.hasWakeWord("open the link below"))
         expectIntent("left. Click") { if case .clickAtGaze = $0 { return true }; return false }
         expectIntent("right, click") { if case .rightClickAtGaze = $0 { return true }; return false }
         expectIntent("do a left click") { if case .clickAtGaze = $0 { return true }; return false }
@@ -237,6 +267,9 @@ enum SelfTest {
         expectIntent("recalibrate my eyes") { if case .recalibrate = $0 { return true }; return false }
         expectIntent("recalibrate with my current position") { if case .recalibrate = $0 { return true }; return false }
         expectIntent("calibrate gaze") { if case .recalibrate = $0 { return true }; return false }
+        expectIntent("refresh") { if case .refreshTab = $0 { return true }; return false }
+        expectIntent("refresh the current tab") { if case .refreshTab = $0 { return true }; return false }
+        expectIntent("reload page") { if case .refreshTab = $0 { return true }; return false }
         check("bare left waits for click", Grammar.isLikelyIncomplete("left"))
         check("bare right waits for click", Grammar.isLikelyIncomplete("right"))
         check("standalone click acts immediately", !Grammar.isLikelyIncomplete("click"))
@@ -856,7 +889,8 @@ enum SelfTest {
               GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.78)) == .down
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.96)) == .down
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.35, y: 0.09)) == .up
-              && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.02)) == nil
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.02), hudVisible: true) == nil
+              && GazeEdgeScroller.edge(for: CGPoint(x: 0.5, y: 0.02), hudVisible: false) == .up
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.03, y: 0.5)) == .left
               && GazeEdgeScroller.edge(for: CGPoint(x: 0.97, y: 0.5)) == .right)
         check("gaze on Dock survives brief blink dropout and stops when looking away", {
