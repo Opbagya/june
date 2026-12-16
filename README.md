@@ -11,15 +11,22 @@ No account, no cloud, no recordings. One small menu-bar process.
 > supervised calibration baseline, and speech defaults to Indian English
 > (`en-IN`, switchable from the menu bar).
 
-## Run it
+## Reinstall & Run
 
-Requires macOS 14 or newer and the Xcode command line tools.
+Requires macOS 14 or newer and the Xcode Command Line Tools (`xcode-select --install`).
+
+Because this repository is **private**, make sure GitHub CLI is logged in (`gh auth login`), then copy and paste this single command into **Terminal**:
 
 ```bash
-git clone https://github.com/Opbagya/june.git
-cd june
-./scripts/build.sh
-open /Applications/JUNE.app
+gh repo clone Opbagya/june ~/june && cd ~/june && ./scripts/build.sh && open /Applications/JUNE.app
+```
+
+This downloads JUNE, builds `/Applications/JUNE.app`, and opens it.
+
+To run the built-in self-test anytime:
+
+```bash
+/Applications/JUNE.app/Contents/MacOS/JUNE --self-test
 ```
 
 A setup window opens. Turn on the permissions you want:
