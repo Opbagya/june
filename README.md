@@ -1,6 +1,16 @@
-# JUNE
+<p align="center">
+  <img src="brand/june-icon-256.png" width="72" height="72" alt="JUNE Logo" />
+</p>
 
-A local, hands-free layer for macOS. Speak, glance, and the Mac does the rest.
+<h1 align="center">JUNE</h1>
+
+<p align="center">
+  <strong>Use your Mac completely hands-free — just look and speak, with zero cloud and total privacy.</strong>
+</p>
+
+<p align="center">
+  <img src="assets/june-calibration-demo.png" alt="JUNE Calibration and Live Optical Pipeline" width="840" />
+</p>
 
 No account, no cloud, no recordings. One small menu-bar process.
 
@@ -15,10 +25,10 @@ No account, no cloud, no recordings. One small menu-bar process.
 
 Requires macOS 14 or newer and the Xcode Command Line Tools (`xcode-select --install`).
 
-Because this repository is **private**, make sure GitHub CLI is logged in (`gh auth login`), then copy and paste this single command into **Terminal**:
+Copy and paste this single command into **Terminal** to clone, build, and open JUNE:
 
 ```bash
-gh repo clone Opbagya/june ~/june && cd ~/june && ./scripts/build.sh && open /Applications/JUNE.app
+git clone https://github.com/Opbagya/june.git ~/june && cd ~/june && ./scripts/build.sh && open /Applications/JUNE.app
 ```
 
 This downloads JUNE, builds `/Applications/JUNE.app`, and opens it.
